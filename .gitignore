@@ -1,0 +1,31 @@
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+tfplan
+*.tfplan
+
+# Variable files hold subscription IDs and environment specifics
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Backend config is generated per-environment by scripts/bootstrap.sh
+backend.hcl
+
+# CLI config
+.terraformrc
+terraform.rc
+
+# Kubeconfigs must never be committed: they are cluster-admin credentials
+kubeconfig
+kubeconfig-*
+*.kubeconfig
+
+# Editors and OS
+.DS_Store
+*.swp
+.idea/
+.vscode/

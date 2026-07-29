@@ -1,0 +1,13 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is gitignored.
+
+subscription_id     = "00000000-0000-0000-0000-000000000000"
+resource_group_name = "rg-sigilworks-lab"
+location            = "eastus2"
+name                = "sigilworks-lab"
+
+# Each node adds roughly $30/month at Standard_B2s rates. Two is enough to
+# run ArgoCD, ingress, and a demo app with room to schedule.
+node_count = 2
+vm_size    = "Standard_B2s"
+
+teardown_deadline = "2026-08-19"

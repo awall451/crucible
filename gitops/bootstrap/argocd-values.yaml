@@ -1,0 +1,71 @@
+# Helm values for the argo-cd chart, tuned for a two-node Standard_B2s lab.
+#
+# Two decisions worth naming:
+#   - No ingress and no LoadBalancer service. A second public load balancer
+#     would add roughly $18/month for a UI only one person looks at. Reach the
+#     UI with: kubectl -n argocd port-forward svc/argocd-server 8080:443
+#   - HA disabled. Free-tier AKS has no control-plane SLA anyway, so paying
+#     for redundant Argo replicas buys nothing.
+
+global:
+  # B2s nodes have 4 GiB total; default requests crowd out workloads.
+  affinity:
+    podAntiAffinity: soft
+
+configs:
+  params:
+    # Serve plaintext internally; TLS terminates at the port-forward.
+    server.insecure: true
+
+controller:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+server:
+  replicas: 1
+  service:
+    type: ClusterIP
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+repoServer:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+applicationSet:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+dex:
+  # No SSO in the lab; local admin account only.
+  enabled: false
+
+notifications:
+  enabled: false
+
+redis:
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
