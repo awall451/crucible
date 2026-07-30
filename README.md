@@ -72,7 +72,7 @@ The AzureRM provider is pinned to `~> 4.81`. Version 5.0 exists and is a major r
 
 # 3. Configure the stack
 cp stacks/lab-aks/terraform.tfvars.example stacks/lab-aks/terraform.tfvars
-$EDITOR stacks/lab-aks/terraform.tfvars   # subscription_id at minimum
+nvim stacks/lab-aks/terraform.tfvars   # set subscription_id, at minimum
 
 # 4. Build it
 ./scripts/kindle.sh
