@@ -1,0 +1,38 @@
+# Keep secrets out of a public repo, and keep Terraform canonical.
+#
+# Install once per clone:
+#     pre-commit install
+#
+# Scan everything, including before a first public push:
+#     pre-commit run --all-files
+#
+# Published git history must be assumed cloned before it can be scrubbed, so a
+# credential that reaches a public commit cannot be recalled. .gitignore blocks
+# the files you predicted; this blocks the ones you did not.
+
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.2
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=512]
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: https://github.com/antonbabenko/pre-commit-terraform
+    rev: v1.96.2
+    hooks:
+      - id: terraform_fmt
+
+  - repo: https://github.com/koalaman/shellcheck-precommit
+    rev: v0.10.0
+    hooks:
+      - id: shellcheck

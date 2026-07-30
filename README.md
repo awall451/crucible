@@ -1,120 +1,146 @@
 # Crucible 🜛
 
-**Terraform and GitOps for Sigilworks infrastructure.** Reusable modules, one directory per deployable stack, and an ephemeral AKS lab that is designed to be destroyed.
+**Reusable Terraform modules and GitOps scaffolding for Azure infrastructure that is meant to be destroyed.**
 
-A crucible is a vessel you heat things in and then empty. That is the operating model here: infrastructure gets built, exercised, and torn down, while the thing that persists is the code that built it.
+A crucible is a vessel you heat things in and then empty. That is the operating model: infrastructure gets built, exercised, and torn down, while what persists is the code that built it and the record of what it cost.
 
-## Why directories, not branches
+Companion to [wards](https://github.com/awall451/wards), which scopes the identity this runs as.
 
-Stacks live side by side in `stacks/`, all on `main`. Branch-per-environment and branch-per-stack are avoided deliberately: they force every module fix to be cherry-picked across N long-lived branches, let environments silently drift apart, and leave `main` meaning nothing in particular. Terraform workspaces are avoided for the same reason — they share one configuration, which stops working the moment two stacks need genuinely different resources.
+## What is here
 
-Each stack has its own state file. Adding a stack means adding a directory.
-
-## Layout
+| | |
+|---|---|
+| `modules/` | Reusable building blocks. No `provider`, no `backend`, no organization-specific defaults. Consumed by pinned tag. |
+| `examples/minimal/` | Smallest working configuration. Start here for a new engagement. |
+| `stacks/lab-aks/` | The author's own disposable lab. Public as a worked example, explicitly *not* a reference architecture. |
+| `gitops/` | ArgoCD app-of-apps: install once, reconcile from Git thereafter. |
+| `scripts/` | Human-run wrappers with cost estimates and typed confirmations. |
 
 ```
 crucible/
-├── modules/              reusable building blocks — no backend, no provider config
+├── modules/
 │   ├── network/          VNet + node subnet
-│   └── aks/              AKS cluster, Free tier, overlay networking
-├── stacks/               rooted deployments — each has its own state file
-│   └── lab-aks/          ephemeral GitOps lab
+│   └── aks/              AKS cluster, overlay networking, workload identity
+├── examples/
+│   └── minimal/          copy into the client's own repo
+├── stacks/
+│   └── lab-aks/          disposable lab, teardown date tagged on every resource
 ├── gitops/
 │   ├── bootstrap/        ArgoCD Helm values
-│   └── apps/             app-of-apps: the root Application and everything it manages
+│   └── apps/             root Application + everything it manages
 └── scripts/
-    ├── bootstrap.sh           one-time: Terraform state backend (run as yourself)
-    ├── kindle.sh              plan + apply a lab, fetch kubeconfig
-    ├── argocd-repo-secret.sh  SSH key so ArgoCD can read this repo
-    ├── install-argocd.sh      install ArgoCD, hand it the root app
-    ├── cost.sh                what is running and what it has cost so far
-    └── quench.sh              destroy the lab (run as yourself)
+    ├── bootstrap.sh      one-time: providers + state backend (run as yourself)
+    ├── apply.sh          plan + apply a stack, fetch kubeconfig
+    ├── install-argocd.sh install ArgoCD, hand it the root app
+    ├── cost.sh           what is running and what it has cost so far
+    └── destroy.sh        destroy a stack (run as yourself)
 ```
 
-Modules are ingredients; stacks are meals. Modules declare no `provider` and no `backend` blocks, so they compose without fighting over configuration.
+## Using the modules
+
+Modules are consumed by source URL pinned to a tag. Terraform fetches them at `init` into a gitignored cache; nothing is copied by hand and nothing vendored into your repo.
+
+```hcl
+module "aks" {
+  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.1.0"
+
+  client              = "acme"
+  workload            = "platform"
+  resource_group_name = "rg-acme-platform"
+  location            = "eastus2"
+  node_subnet_id      = module.network.node_subnet_id
+}
+```
+
+**Pin the ref.** Tracking a branch means an upstream change can alter your infrastructure on the next `init`. Bump deliberately, review the plan, then apply.
+
+`client` is required and has no default on every module. A default would let a misconfigured stack silently tag one organization's resources with another's name — a failed plan is the better outcome.
+
+Client infrastructure belongs in the client's own tenant and the client's own repository, consuming these modules by tag. It should not live in this repo.
+
+## Why directories, not branches
+
+Stacks live side by side in `stacks/`, all on `main`. Branch-per-environment and branch-per-stack force every module fix to be cherry-picked across long-lived branches, let environments drift apart silently, and leave `main` meaning nothing in particular. Terraform workspaces are avoided for a related reason — they share one configuration, which stops working as soon as two stacks need genuinely different resources.
+
+Each stack has its own state file. Adding a stack means adding a directory.
 
 ## Cost
 
-The lab is the only thing here that costs money. Estimates for `eastus2` pay-as-you-go with the defaults — estimates, not quotes:
+Only the AKS stacks cost money. With the defaults, roughly **$2.88/day (~$86/month)** in `eastus2` at pay-as-you-go rates — estimates, not quotes. Breakdown in the [`aks` module README](modules/aks/README.md#cost).
 
-| Component | Rate | Per day |
-|---|---|---|
-| 2 × Standard_B2s nodes | ~$0.083/hr | ~$2.00 |
-| Standard load balancer | ~$0.025/hr | ~$0.60 |
-| Standard public IP | ~$0.005/hr | ~$0.12 |
-| 2 × 32 GiB managed disk | — | ~$0.16 |
-| AKS control plane (Free tier) | $0.00 | $0.00 |
-| **Total** | | **~$2.88/day, ~$86/month** |
+Three defaults hold that number down, and all three are wrong for production: Free-tier control plane (no SLA), autoscaling off (fixed hourly rate), and no ingress controller (a second load balancer is ~$18/month). ArgoCD and the demo app are ClusterIP-only for the same reason.
 
-The state backend created by `bootstrap.sh` costs under $0.10/month and is meant to be permanent.
+**A cluster bills for every hour it exists, whether or not anyone is using it.**
 
-Three choices in here exist purely to hold that number down: the control plane runs on the **Free** tier (no uptime SLA, which a lab does not need), autoscaling is **off** so a fixed node count means a fixed hourly rate, and neither ArgoCD nor the demo app provisions a `LoadBalancer` service — a second public load balancer would add roughly $18/month for a UI one person looks at through `kubectl port-forward`.
-
-**The lab bills for every hour it exists, whether or not anyone is using it.** Destroy it when you are done for the week, not just when you are done with it.
+> **On free-credit subscriptions:** the Azure spending limit is what makes a forgotten cluster harmless — it stops charges outright. That protection **disappears** when you upgrade to pay-as-you-go, and budgets only *alert*; they do not block. Create budgets at the moment you upgrade, not before, and know which side of that line you are on before walking away from a running cluster.
 
 ## Prerequisites
 
 - Terraform ≥ 1.9 (developed against 1.15)
 - Azure CLI, `kubectl`, `helm`
-- A wards-scoped agent identity, or your own credentials
+- A subscription, and an identity with rights on the target resource group
 
-The AzureRM provider is pinned to `~> 4.81`. Version 5.0 exists and is a major release; the pin is intentional and should be bumped deliberately, with a plan reviewed, rather than drifting.
+The AzureRM provider is pinned `~> 4.81`. Version 5.0 is a major release; the pin is intentional and should be bumped deliberately with a reviewed plan, not left to drift.
 
-## Running a lab
+## Running the lab
 
 ```bash
-# 1. One-time: state backend. Run as yourself — this creates a resource group,
-#    which the warded agent identity cannot do.
-./scripts/bootstrap.sh
+# 1. One-time, as yourself: register providers, create the state backend.
+#    Also prints the privileged wards steps to run next.
+./scripts/bootstrap.sh <client> [location]
 
-# 2. Follow the wards commands it prints: lab resource group + scoped identity,
-#    policy assignments, budget.
+# 2. Run those wards steps: resource group + scoped identity, policy, budget.
 
-# 3. Configure the stack
+# 3. Configure
 cp stacks/lab-aks/terraform.tfvars.example stacks/lab-aks/terraform.tfvars
-nvim stacks/lab-aks/terraform.tfvars   # set subscription_id, at minimum
+${EDITOR:-vi} stacks/lab-aks/terraform.tfvars
 
-# 4. Build it
-./scripts/kindle.sh
+# 4. Build
+./scripts/apply.sh stacks/lab-aks
 
-# 5. GitOps — credential first, then ArgoCD
-./scripts/argocd-repo-secret.sh
+# 5. GitOps
 ./scripts/install-argocd.sh
 
-# 6. Check on the bill any time
-./scripts/cost.sh
+# 6. Check the bill any time
+./scripts/cost.sh <resource-group>
 
-# 7. Tear it down
-./scripts/quench.sh
+# 7. Tear down
+./scripts/destroy.sh stacks/lab-aks
 ```
 
-### State lives outside the lab
+### State lives outside the workload group
 
-`bootstrap.sh` puts the Terraform state storage account in `rg-sigilworks-tfstate`, a different resource group from the lab. This is not incidental. State stored inside the resource group it describes gets destroyed along with it, and what remains is a set of orphaned resources that continue to bill with no state file left to `destroy` them. The state container has blob versioning and 30-day soft delete enabled for the same reason.
+`bootstrap.sh` puts the state storage account in `rg-<client>-tfstate`, a different resource group from the workload. This is not incidental: state stored inside the group it describes is destroyed along with it, and what remains is orphaned resources that keep billing with no state file left to `destroy` them. Blob versioning and 30-day soft delete are enabled for the same reason.
 
 The generated `backend.hcl` is gitignored, so the storage account name stays out of version control and `terraform init` takes it via `-backend-config`.
 
-## GitOps model
+## GitOps
 
-`install-argocd.sh` is the last thing applied by hand. It installs ArgoCD and applies one manifest — `gitops/apps/root-app.yaml` — which points ArgoCD at `gitops/apps/` in this repo. Everything after that is reconciled from Git: adding a workload means committing an `Application` to that directory, not running `kubectl apply`.
+`install-argocd.sh` is the last thing applied by hand. It installs ArgoCD and applies one manifest — `gitops/apps/root-app.yaml` — pointing ArgoCD at `gitops/apps/`. Everything after that is reconciled from Git: adding a workload means committing an `Application`, not running `kubectl apply`.
+
+The root Application tracks a **public** repository, so ArgoCD pulls anonymously and no git credential is stored in the cluster. Point it at a private repo and you need an SSH key or token as a repository secret, readable by anyone with read access to the `argocd` namespace — and on Azure DevOps specifically, an SSH key cannot be scoped to a single repository at all; it carries the registering account's org-wide code access.
 
 `podinfo.yaml` is a demo workload proving the loop end to end. Replace it once there is something real to deploy.
 
-### Repository credentials
+## Working on this repo
 
-This repo is private and lives only on Azure DevOps, so ArgoCD needs an SSH key before it can sync anything. `scripts/argocd-repo-secret.sh` generates a dedicated RSA-4096 key, verifies it can actually read the repo, and stores it as an ArgoCD repository secret. `install-argocd.sh` refuses to apply the root app until that secret exists, because doing it in the other order produces a repository-access error that reads like a configuration mistake.
+```bash
+pre-commit install
+```
 
-Two constraints shape this, and both are worth knowing:
+`.pre-commit-config.yaml` runs gitleaks, a private-key detector, `terraform fmt`, ShellCheck, and hygiene checks on every commit. `.gitignore` blocks the files you predicted — state, `*.tfvars`, `backend.hcl`, kubeconfigs — and the scanner blocks the ones you did not. Published git history has to be assumed cloned before it can be scrubbed, so this is the only point at which that failure is cheap to stop.
 
-**Azure DevOps has no repo-scoped deploy keys.** Unlike GitHub, an SSH public key in ADO is registered against a *user account* and carries that account's full code access across the organization. The key ArgoCD holds is therefore not confined to this repo, and anyone able to read secrets in the `argocd` namespace inherits that reach. With a single-user org and one project the practical blast radius is small, but this is a real difference from a GitHub deploy key, not a formality. If that stops being acceptable, the alternatives are a PAT scoped to Code (Read) — still user-bound, and it expires — or a separate ADO account that exists only to be ArgoCD's identity.
+Scan everything, including before any first public push:
 
-**The organization is RSA-only.** ed25519 keys are rejected. Modern OpenSSH clients also disable `ssh-rsa` SHA-1 signatures by default, so reaching ADO over SSH may need `PubkeyAcceptedAlgorithms +ssh-rsa` for that host in `~/.ssh/config`.
+```bash
+pre-commit run --all-files
+```
 
 ## Wards
 
-This repo operates inside **wards**. The agent identity is scoped to a single resource group and cannot create resource groups, alter RBAC or policy, touch budgets, or run destructive operations. That division is reflected in the scripts: `bootstrap.sh` and `quench.sh` are written to be run by a human and refuse to proceed as a service principal or without explicit typed confirmation.
+This repo is built to be operated by an agent running inside [wards](https://github.com/awall451/wards): an identity scoped to a single resource group, unable to create resource groups, alter RBAC or policy, touch budgets, or run destructive operations. That division is reflected in the scripts — `bootstrap.sh` refuses to run as a service principal, and `destroy.sh` requires typed confirmation.
 
-If Terraform fails with `RequestDisallowedByPolicy`, that is the wards allowed-locations or allowed-SKUs policy doing its job. Widen the policy deliberately — do not work around it.
+If Terraform fails with `RequestDisallowedByPolicy`, that is an allowed-locations or allowed-SKUs policy working as intended. Widen it deliberately; do not work around it.
 
 ## License
 

@@ -1,6 +1,21 @@
-variable "name" {
-  description = "Base name for the cluster, e.g. sigilworks-lab."
+variable "client" {
+  description = "Client or organization short name. Used in every resource name and tag. No default: a missing client name must fail the plan rather than silently tag resources as someone else's."
   type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$", var.client))
+    error_message = "client must be 3-24 characters, lowercase alphanumeric or hyphen, and may not start or end with a hyphen."
+  }
+}
+
+variable "workload" {
+  description = "What this cluster is for, e.g. lab, platform. Second half of the <type>-<client>-<workload> naming convention."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{0,22}[a-z0-9]$", var.workload))
+    error_message = "workload must be 2-24 characters, lowercase alphanumeric or hyphen, and may not start or end with a hyphen."
+  }
 }
 
 variable "resource_group_name" {
@@ -9,12 +24,12 @@ variable "resource_group_name" {
 }
 
 variable "location" {
-  description = "Azure region."
+  description = "Azure region, e.g. eastus2."
   type        = string
 }
 
 variable "node_subnet_id" {
-  description = "Subnet ID for node NICs."
+  description = "Subnet ID for node NICs, from the network module."
   type        = string
 }
 
@@ -24,19 +39,43 @@ variable "kubernetes_version" {
   default     = null
 }
 
-variable "node_count" {
-  description = "Fixed node count. Autoscaling is deliberately off so the bill is predictable."
-  type        = number
-  default     = 2
+variable "sku_tier" {
+  description = "Control plane tier. Free has no uptime SLA and no charge; Standard adds an SLA and a per-cluster hourly cost. Free is correct for labs and non-production."
+  type        = string
+  default     = "Free"
 
   validation {
-    condition     = var.node_count >= 1 && var.node_count <= 5
-    error_message = "node_count must be between 1 and 5. This is a lab, not a fleet."
+    condition     = contains(["Free", "Standard", "Premium"], var.sku_tier)
+    error_message = "sku_tier must be one of: Free, Standard, Premium."
   }
 }
 
+variable "node_count" {
+  description = "Node count when autoscaling is disabled. Each node bills hourly for as long as the cluster exists."
+  type        = number
+  default     = 2
+}
+
+variable "auto_scaling_enabled" {
+  description = "Enable the cluster autoscaler. Off by default so a fixed node count means a predictable hourly rate."
+  type        = bool
+  default     = false
+}
+
+variable "min_node_count" {
+  description = "Minimum nodes when autoscaling is enabled. Ignored otherwise."
+  type        = number
+  default     = null
+}
+
+variable "max_node_count" {
+  description = "Maximum nodes when autoscaling is enabled. This is the ceiling on your hourly compute bill. Ignored otherwise."
+  type        = number
+  default     = null
+}
+
 variable "vm_size" {
-  description = "Node VM size. Must be permitted by the wards allowed-SKUs policy on this resource group."
+  description = "Node VM size. Must be permitted by any allowed-SKUs policy on the target resource group."
   type        = string
   default     = "Standard_B2s"
 }
@@ -47,8 +86,14 @@ variable "os_disk_size_gb" {
   default     = 32
 }
 
+variable "network_policy" {
+  description = "Network policy engine: calico, azure, or cilium. Cilium requires network_data_plane cilium and is not wired here."
+  type        = string
+  default     = "calico"
+}
+
 variable "pod_cidr" {
-  description = "Overlay CIDR for pods. Never routed in the VNet, so it may overlap other networks."
+  description = "Overlay CIDR for pods. Not routed in the VNet, so it may overlap other networks."
   type        = string
   default     = "10.244.0.0/16"
 }
@@ -65,8 +110,14 @@ variable "dns_service_ip" {
   default     = "10.0.0.10"
 }
 
-variable "tags" {
-  description = "Tags applied to every resource."
+variable "managed_by" {
+  description = "Value of the managed-by tag. Defaults to the wards agent identity convention."
+  type        = string
+  default     = "wards-agent"
+}
+
+variable "extra_tags" {
+  description = "Additional tags merged over the conventional ones."
   type        = map(string)
   default     = {}
 }

@@ -1,0 +1,5 @@
+subscription_id     = "00000000-0000-0000-0000-000000000000"
+client              = "acme"
+workload            = "platform"
+resource_group_name = "rg-acme-platform"
+location            = "eastus2"

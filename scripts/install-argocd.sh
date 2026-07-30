@@ -3,13 +3,19 @@
 # Install ArgoCD and hand it the app-of-apps root. After this runs, the cluster
 # reconciles itself from Git and nothing else should be applied by hand.
 #
+# The root Application tracks a public repository, so ArgoCD pulls anonymously
+# and no git credential is stored in the cluster. Pointing it at a private repo
+# instead would require an SSH key or token held as an ArgoCD repository
+# secret, readable by anyone with read access to the argocd namespace.
+#
 # Adds no Azure cost: everything here is ClusterIP, no extra load balancer.
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHART_VERSION="${CHART_VERSION:-7.7.11}"
-NAMESPACE=argocd
+NAMESPACE="${NAMESPACE:-argocd}"
+ROOT_APP="${ROOT_APP:-${REPO_ROOT}/gitops/apps/root-app.yaml}"
 
 echo "==> context: $(kubectl config current-context)"
 read -r -p "Install ArgoCD into this cluster? [y/N] " reply
@@ -28,25 +34,8 @@ helm upgrade --install argocd argo/argo-cd \
   --wait \
   --timeout 10m
 
-# The root app points at a private Azure DevOps repo, so the credential has to
-# exist before the Application does. Applying the root app first just produces
-# a repository-not-accessible error that looks like a config problem.
-if ! kubectl -n "${NAMESPACE}" get secret repo-crucible >/dev/null 2>&1; then
-  cat <<'EOF'
-
-No repository credential found in the cluster.
-
-The root Application tracks a private Azure DevOps repo and cannot sync
-without an SSH key. Run this first, then re-run this script:
-
-    ./scripts/argocd-repo-secret.sh
-
-EOF
-  exit 1
-fi
-
 echo "==> applying app-of-apps root"
-kubectl apply -f "${REPO_ROOT}/gitops/apps/root-app.yaml"
+kubectl apply -f "${ROOT_APP}"
 
 PASSWORD="$(kubectl -n "${NAMESPACE}" get secret argocd-initial-admin-secret \
   -o jsonpath='{.data.password}' 2>/dev/null | base64 -d || echo '<already rotated>')"
@@ -61,9 +50,10 @@ ArgoCD installed.
   username  admin
   password  ${PASSWORD}
 
-The root Application tracks gitops/apps on the Azure DevOps remote, using the
-SSH key in the repo-crucible secret. If it shows as Unknown, check that the
-repoURL and the secret's url match exactly:
+Rotate that password, or delete the argocd-initial-admin-secret once you have
+set your own. It is stored in plaintext in the cluster until you do.
 
-  kubectl -n ${NAMESPACE} get secret repo-crucible -o jsonpath='{.data.url}' | base64 -d
+The root Application tracks gitops/apps in the repository named by
+${ROOT_APP##*/}. If it shows as Unknown, confirm that repoURL is reachable
+from inside the cluster.
 EOF

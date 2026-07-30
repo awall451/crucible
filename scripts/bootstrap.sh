@@ -1,28 +1,47 @@
 #!/usr/bin/env bash
 #
-# One-time bootstrap. RUN THIS AS YOURSELF, NOT AS THE AGENT.
+# One-time bootstrap for an engagement. RUN THIS AS YOURSELF, NOT AS AN AGENT.
+#
+#   ./scripts/bootstrap.sh <client> [location]
+#   ./scripts/bootstrap.sh acme eastus2
 #
 # Creates the Terraform state backend in its own resource group, deliberately
-# separate from any lab group. If state lived inside the lab group, destroying
-# the lab would destroy the state file describing it, leaving orphaned
-# resources that keep billing and cannot be cleanly destroyed.
+# separate from any workload group. If state lived inside the group it
+# describes, destroying that group would destroy the state file, leaving
+# orphaned resources that keep billing and cannot be cleanly destroyed.
 #
-# The lab resource group, the scoped agent identity, the Azure Policy
-# assignments and the budget are all created by the wards scripts; this script
-# prints those commands at the end rather than running them, because they are
-# identity and policy operations the agent must never perform.
+# Registers the resource providers AKS needs. Provider registration is
+# subscription-scoped and therefore outside a warded agent's reach; skipping it
+# surfaces much later as a misleading SubscriptionNotFound.
 #
-# Cost of what this script creates: a Standard_LRS storage account holding a
-# few hundred kilobytes of state. Under $0.10/month. It is intended to outlive
-# every lab and should not be deleted.
+# Prints, rather than runs, the identity/policy/budget steps. Those are
+# privileged operations an agent must never perform.
+#
+# Cost of what this creates: a Standard_LRS storage account holding a few
+# hundred kilobytes of state. Under $0.10/month. It is intended to outlive
+# every stack and should not be deleted.
 
 set -euo pipefail
 
-STATE_RG="${STATE_RG:-rg-sigilworks-tfstate}"
-STATE_SA="${STATE_SA:-stsigilworkstfstate}"
+CLIENT="${1:?usage: $0 <client> [location]   e.g. $0 acme eastus2}"
+LOCATION="${2:-eastus2}"
+
+if ! [[ "${CLIENT}" =~ ^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$ ]]; then
+  echo "client must be 3-24 characters, lowercase alphanumeric or hyphen."
+  exit 1
+fi
+
+STATE_RG="${STATE_RG:-rg-${CLIENT}-tfstate}"
+# Storage account names are globally unique, 3-24 chars, lowercase alphanumeric.
+STATE_SA="${STATE_SA:-st$(echo "${CLIENT}" | tr -d '-')tfstate}"
 STATE_CONTAINER="${STATE_CONTAINER:-tfstate}"
-LOCATION="${LOCATION:-eastus2}"
-LAB_RG="${LAB_RG:-rg-sigilworks-lab}"
+WORKLOAD_RG="${WORKLOAD_RG:-rg-${CLIENT}-lab}"
+
+if (( ${#STATE_SA} > 24 )); then
+  echo "Derived storage account name '${STATE_SA}' exceeds 24 characters."
+  echo "Set STATE_SA explicitly to something shorter."
+  exit 1
+fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKEND_FILE="${REPO_ROOT}/stacks/lab-aks/backend.hcl"
@@ -36,6 +55,7 @@ cat <<EOF
 Bootstrap plan
   subscription    ${SUBSCRIPTION_ID}
   signed in as    ${ACCOUNT_NAME} (${ACCOUNT_TYPE})
+  client          ${CLIENT}
   state group     ${STATE_RG}          (created, permanent)
   state account   ${STATE_SA}          (created, permanent, <\$0.10/mo)
   state container ${STATE_CONTAINER}
@@ -47,11 +67,10 @@ if [[ "${ACCOUNT_TYPE}" == "servicePrincipal" ]]; then
   cat <<'EOF'
 Refusing to continue: you are signed in as a service principal.
 
-This script creates resource groups, which the warded agent identity is not
-permitted to do. Sign in as yourself first:
+This script creates resource groups and registers resource providers, neither
+of which a warded agent identity is permitted to do. Sign in as yourself:
 
     az login
-    AZURE_CONFIG_DIR=~/.azure az account show
 
 EOF
   exit 1
@@ -60,11 +79,17 @@ fi
 read -r -p "Proceed? [y/N] " reply
 [[ "${reply}" == "y" || "${reply}" == "Y" ]] || { echo "Aborted."; exit 1; }
 
+echo "==> registering resource providers (subscription-scoped)"
+for ns in Microsoft.ContainerService Microsoft.Compute Microsoft.Network Microsoft.OperationalInsights Microsoft.Storage; do
+  echo "    ${ns}"
+  az provider register --namespace "${ns}" --wait --output none
+done
+
 echo "==> resource group ${STATE_RG}"
 az group create \
   --name "${STATE_RG}" \
   --location "${LOCATION}" \
-  --tags client=sigilworks workload=tfstate lifecycle=permanent \
+  --tags "client=${CLIENT}" workload=tfstate lifecycle=permanent \
   --output none
 
 echo "==> storage account ${STATE_SA}"
@@ -77,8 +102,7 @@ if ! az storage account show --name "${STATE_SA}" --resource-group "${STATE_RG}"
     --kind StorageV2 \
     --min-tls-version TLS1_2 \
     --allow-blob-public-access false \
-    --allow-shared-key-access true \
-    --tags client=sigilworks workload=tfstate lifecycle=permanent \
+    --tags "client=${CLIENT}" workload=tfstate lifecycle=permanent \
     --output none
 fi
 
@@ -110,24 +134,28 @@ cat <<EOF
 
 State backend ready.
 
-Remaining steps are warded operations. Run them yourself from the wards repo
-(~/sigilworks/wards); the agent is not permitted to perform them:
+The remaining steps are privileged and are performed by a human. Using the
+wards scripts (https://github.com/awall451/wards):
 
-  cd ~/sigilworks/wards
-
-  # 1. Lab resource group + agent identity scoped to it
-  ./azure/rbac/create-agent-identity.sh ${LAB_RG} ${LOCATION}
+  # 1. Workload resource group + an agent identity scoped to it
+  ./azure/rbac/create-agent-identity.sh ${WORKLOAD_RG} ${LOCATION}
 
   # 2. Region and VM SKU guardrails. Standard_B2s is in the default SKU list;
-  #    if you change vm_size in the stack, widen this list to match or the
-  #    apply fails with RequestDisallowedByPolicy.
-  ./azure/policy/assign-policies.sh ${LAB_RG}
+  #    if you change vm_size, widen the list to match or the apply fails with
+  #    RequestDisallowedByPolicy.
+  ./azure/policy/assign-policies.sh ${WORKLOAD_RG}
 
-  # 3. Budget. Set it below what you are willing to lose, not at it.
-  ./azure/budgets/create-budget.sh ${LAB_RG} 120
+  # 3. Budget -- PAY-AS-YOU-GO SUBSCRIPTIONS ONLY.
+  #    On a free-credit subscription, skip this. The spending limit is the
+  #    stronger guard: it stops charges outright, where a budget only alerts.
+  #    Create the budget at the moment you upgrade to pay-as-you-go, because
+  #    the spending limit disappears on upgrade.
+  ./azure/budgets/create-budget.sh ${WORKLOAD_RG} <monthly-usd> <alert-email>
 
-Then, as the agent or as yourself:
+Then:
 
-  ./scripts/kindle.sh
+  cp stacks/lab-aks/terraform.tfvars.example stacks/lab-aks/terraform.tfvars
+  \${EDITOR:-vi} stacks/lab-aks/terraform.tfvars
+  ./scripts/apply.sh stacks/lab-aks
 
 EOF

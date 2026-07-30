@@ -1,10 +1,13 @@
 # App-of-apps root. This is the only manifest applied by hand; everything else
 # in gitops/apps/ is picked up by ArgoCD from Git.
 #
-# repoURL is the private Azure DevOps remote, so ArgoCD needs an SSH key stored
-# as a repository secret before this will sync. scripts/argocd-repo-secret.sh
-# creates it. The URL below must match the secret's url field character for
-# character, or ArgoCD will not associate the credential with this repo.
+# repoURL is a public repository, pulled anonymously, so no git credential is
+# stored in the cluster at all. Pointing this at a private repo would require an
+# SSH key or token as an ArgoCD repository secret — readable by anyone with read
+# access to the argocd namespace, and on some hosts (Azure DevOps among them)
+# not scopable to a single repository.
+#
+# Change repoURL to your own fork before using this.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -15,7 +18,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: git@ssh.dev.azure.com:v3/sigilworks/grimoire/crucible
+    repoURL: https://github.com/awall451/crucible.git
     targetRevision: main
     path: gitops/apps
     directory:
