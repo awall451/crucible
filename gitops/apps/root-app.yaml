@@ -1,9 +1,10 @@
 # App-of-apps root. This is the only manifest applied by hand; everything else
 # in gitops/apps/ is picked up by ArgoCD from Git.
 #
-# The repoURL must be reachable by the cluster. The GitHub mirror is public,
-# so no credentials are needed. Pointing this at the Azure DevOps remote would
-# require registering an SSH key as an ArgoCD repository secret.
+# repoURL is the private Azure DevOps remote, so ArgoCD needs an SSH key stored
+# as a repository secret before this will sync. scripts/argocd-repo-secret.sh
+# creates it. The URL below must match the secret's url field character for
+# character, or ArgoCD will not associate the credential with this repo.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -14,7 +15,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://github.com/awall451/crucible.git
+    repoURL: git@ssh.dev.azure.com:v3/sigilworks/grimoire/crucible
     targetRevision: main
     path: gitops/apps
     directory:

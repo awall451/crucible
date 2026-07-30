@@ -28,6 +28,23 @@ helm upgrade --install argocd argo/argo-cd \
   --wait \
   --timeout 10m
 
+# The root app points at a private Azure DevOps repo, so the credential has to
+# exist before the Application does. Applying the root app first just produces
+# a repository-not-accessible error that looks like a config problem.
+if ! kubectl -n "${NAMESPACE}" get secret repo-crucible >/dev/null 2>&1; then
+  cat <<'EOF'
+
+No repository credential found in the cluster.
+
+The root Application tracks a private Azure DevOps repo and cannot sync
+without an SSH key. Run this first, then re-run this script:
+
+    ./scripts/argocd-repo-secret.sh
+
+EOF
+  exit 1
+fi
+
 echo "==> applying app-of-apps root"
 kubectl apply -f "${REPO_ROOT}/gitops/apps/root-app.yaml"
 
@@ -44,7 +61,9 @@ ArgoCD installed.
   username  admin
   password  ${PASSWORD}
 
-The root Application tracks gitops/apps on the GitHub mirror. If that remote is
-private or does not exist yet, the root app will show as Unknown until the repo
-is pushed and reachable.
+The root Application tracks gitops/apps on the Azure DevOps remote, using the
+SSH key in the repo-crucible secret. If it shows as Unknown, check that the
+repoURL and the secret's url match exactly:
+
+  kubectl -n ${NAMESPACE} get secret repo-crucible -o jsonpath='{.data.url}' | base64 -d
 EOF

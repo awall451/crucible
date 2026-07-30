@@ -23,11 +23,12 @@ crucible/
 │   ├── bootstrap/        ArgoCD Helm values
 │   └── apps/             app-of-apps: the root Application and everything it manages
 └── scripts/
-    ├── bootstrap.sh      one-time: Terraform state backend (run as yourself)
-    ├── kindle.sh         plan + apply a lab, fetch kubeconfig
-    ├── install-argocd.sh install ArgoCD, hand it the root app
-    ├── cost.sh           what is running and what it has cost so far
-    └── quench.sh         destroy the lab (run as yourself)
+    ├── bootstrap.sh           one-time: Terraform state backend (run as yourself)
+    ├── kindle.sh              plan + apply a lab, fetch kubeconfig
+    ├── argocd-repo-secret.sh  SSH key so ArgoCD can read this repo
+    ├── install-argocd.sh      install ArgoCD, hand it the root app
+    ├── cost.sh                what is running and what it has cost so far
+    └── quench.sh              destroy the lab (run as yourself)
 ```
 
 Modules are ingredients; stacks are meals. Modules declare no `provider` and no `backend` blocks, so they compose without fighting over configuration.
@@ -76,7 +77,8 @@ $EDITOR stacks/lab-aks/terraform.tfvars   # subscription_id at minimum
 # 4. Build it
 ./scripts/kindle.sh
 
-# 5. GitOps
+# 5. GitOps — credential first, then ArgoCD
+./scripts/argocd-repo-secret.sh
 ./scripts/install-argocd.sh
 
 # 6. Check on the bill any time
@@ -96,13 +98,21 @@ The generated `backend.hcl` is gitignored, so the storage account name stays out
 
 `install-argocd.sh` is the last thing applied by hand. It installs ArgoCD and applies one manifest — `gitops/apps/root-app.yaml` — which points ArgoCD at `gitops/apps/` in this repo. Everything after that is reconciled from Git: adding a workload means committing an `Application` to that directory, not running `kubectl apply`.
 
-The root Application tracks the public GitHub mirror, because a cluster pulling from the Azure DevOps remote would need an SSH key registered as an ArgoCD repository secret. Until this repo is pushed and reachable, the root app shows as `Unknown`.
-
 `podinfo.yaml` is a demo workload proving the loop end to end. Replace it once there is something real to deploy.
+
+### Repository credentials
+
+This repo is private and lives only on Azure DevOps, so ArgoCD needs an SSH key before it can sync anything. `scripts/argocd-repo-secret.sh` generates a dedicated RSA-4096 key, verifies it can actually read the repo, and stores it as an ArgoCD repository secret. `install-argocd.sh` refuses to apply the root app until that secret exists, because doing it in the other order produces a repository-access error that reads like a configuration mistake.
+
+Two constraints shape this, and both are worth knowing:
+
+**Azure DevOps has no repo-scoped deploy keys.** Unlike GitHub, an SSH public key in ADO is registered against a *user account* and carries that account's full code access across the organization. The key ArgoCD holds is therefore not confined to this repo, and anyone able to read secrets in the `argocd` namespace inherits that reach. With a single-user org and one project the practical blast radius is small, but this is a real difference from a GitHub deploy key, not a formality. If that stops being acceptable, the alternatives are a PAT scoped to Code (Read) — still user-bound, and it expires — or a separate ADO account that exists only to be ArgoCD's identity.
+
+**The organization is RSA-only.** ed25519 keys are rejected. Modern OpenSSH clients also disable `ssh-rsa` SHA-1 signatures by default, so reaching ADO over SSH may need `PubkeyAcceptedAlgorithms +ssh-rsa` for that host in `~/.ssh/config`.
 
 ## Wards
 
-This repo operates inside [wards](https://github.com/awall451/wards). The agent identity is scoped to a single resource group and cannot create resource groups, alter RBAC or policy, touch budgets, or run destructive operations. That division is reflected in the scripts: `bootstrap.sh` and `quench.sh` are written to be run by a human and refuse to proceed as a service principal or without explicit typed confirmation.
+This repo operates inside **wards**. The agent identity is scoped to a single resource group and cannot create resource groups, alter RBAC or policy, touch budgets, or run destructive operations. That division is reflected in the scripts: `bootstrap.sh` and `quench.sh` are written to be run by a human and refuse to proceed as a service principal or without explicit typed confirmation.
 
 If Terraform fails with `RequestDisallowedByPolicy`, that is the wards allowed-locations or allowed-SKUs policy doing its job. Widen the policy deliberately — do not work around it.
 
