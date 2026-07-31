@@ -7,10 +7,11 @@ workload            = "lab"
 resource_group_name = "rg-acme-lab"
 location            = "eastus2"
 
-# Each node adds roughly $30/month at Standard_B2s rates. Two is enough to run
-# ArgoCD and a demo app with room to schedule.
+# Compute dominates the bill. Check availability first -- B-series is often
+# not offered for AKS, and that failure appears at create time as a 400:
+#   az vm list-skus --location eastus2 --resource-type virtualMachines -o table
 node_count = 2
-vm_size    = "Standard_B2s"
+vm_size    = "Standard_D2s_v3"
 
 # Destroy on or before this date. Tagged onto every resource so the deadline is
 # visible in the portal and in cost reports.

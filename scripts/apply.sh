@@ -34,19 +34,41 @@ else
   echo "Run scripts/bootstrap.sh for remote state before doing anything you care about."
 fi
 
+# Read the configured size and count rather than printing a fixed table, which
+# goes stale the moment someone changes vm_size and then quietly misleads.
+CFG_VM_SIZE="$(grep -oP '^\s*vm_size\s*=\s*"\K[^"]+' terraform.tfvars 2>/dev/null || echo '')"
+CFG_NODES="$(grep -oP '^\s*node_count\s*=\s*\K[0-9]+' terraform.tfvars 2>/dev/null || echo '')"
+CFG_REGION="$(grep -oP '^\s*location\s*=\s*"\K[^"]+' terraform.tfvars 2>/dev/null || echo 'eastus2')"
+
+echo
+echo "Cost"
+echo
+
+if [[ -n "${CFG_VM_SIZE}" && -n "${CFG_NODES}" ]]; then
+  RATE="$(curl -s --max-time 10 \
+    "https://prices.azure.com/api/retail/prices?\$filter=serviceName%20eq%20'Virtual%20Machines'%20and%20armRegionName%20eq%20'${CFG_REGION}'%20and%20armSkuName%20eq%20'${CFG_VM_SIZE}'%20and%20priceType%20eq%20'Consumption'" \
+    2>/dev/null | jq -r '[.Items[] | select(.meterName | test("Spot|Low Priority")|not) | .retailPrice] | min // empty' 2>/dev/null || echo '')"
+
+  printf '  nodes                 %s x %s\n' "${CFG_NODES}" "${CFG_VM_SIZE}"
+  if [[ -n "${RATE}" ]]; then
+    awk -v r="${RATE}" -v n="${CFG_NODES}" 'BEGIN{
+      c=r*n; printf "  compute               $%.4f/hr    $%.2f/day\n", c, c*24;
+      printf "  load balancer, IP, disks           ~$0.88/day\n";
+      printf "  control plane (Free tier)            $0.00\n";
+      printf "                                   -------------\n";
+      printf "  total                              ~$%.2f/day   ~$%.0f/month\n", c*24+0.88, (c*24+0.88)*30;
+    }'
+    echo "  (live retail rate for ${CFG_REGION}; estimate, not a quote)"
+  else
+    echo "  could not fetch a live rate -- check the module README for figures"
+    echo "  fixed overhead (load balancer, IP, disks) is ~\$0.88/day regardless"
+  fi
+else
+  echo "  could not read vm_size/node_count from terraform.tfvars"
+  echo "  fixed overhead (load balancer, IP, disks) is ~\$0.88/day regardless"
+fi
+
 cat <<'EOF'
-
-Cost estimate, eastus2 pay-as-you-go, defaults of 2 x Standard_B2s.
-Estimates, not quotes.
-
-  2 x Standard_B2s nodes    ~$0.083/hr   ~$2.00/day
-  Standard load balancer    ~$0.025/hr   ~$0.60/day
-  1 x standard public IP    ~$0.005/hr   ~$0.12/day
-  2 x 32 GiB managed disk                ~$0.16/day
-  AKS control plane (Free tier)            $0.00
-                                        ------------
-                                        ~$2.88/day
-                                        ~$86/month
 
 This bills for every hour it exists, whether or not you are using it.
 

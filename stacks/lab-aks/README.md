@@ -16,7 +16,9 @@ For a neutral starting point, see [`examples/minimal`](../../examples/minimal).
 
 ## Cost
 
-Roughly **$2.88/day, ~$86/month** with the defaults. Estimates, not quotes. Full breakdown in the [`aks` module README](../../modules/aks/README.md#cost).
+Roughly **$5.24/day** as configured — 2 × `Standard_D2as_v6` (2 vCPU / 8 GiB AMD x64) plus ~$0.88/day of load balancer, public IP, and disks. Estimates, not quotes; `apply.sh` fetches the live rate before asking you to confirm. Cheaper sizes in the [`aks` module README](../../modules/aks/README.md#cost).
+
+Note the SKU: **B-series is not offered for AKS on every subscription**, and where it is unavailable the failure is a create-time 400 rather than a plan error.
 
 It bills for every hour it exists, whether or not you are using it. Destroy it when you stop for the week, not when you are finished with it.
 

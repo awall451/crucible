@@ -45,7 +45,7 @@ Modules are consumed by source URL pinned to a tag. Terraform fetches them at `i
 
 ```hcl
 module "aks" {
-  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.1.0"
+  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.2.0"
 
   client              = "acme"
   workload            = "platform"
@@ -69,7 +69,9 @@ Each stack has its own state file. Adding a stack means adding a directory.
 
 ## Cost
 
-Only the AKS stacks cost money. With the defaults, roughly **$2.88/day (~$86/month)** in `eastus2` at pay-as-you-go rates — estimates, not quotes. Breakdown in the [`aks` module README](modules/aks/README.md#cost).
+Only the AKS stacks cost money. With the defaults, roughly **$5.49/day (~$165/month)** in `eastus2` at pay-as-you-go rates — estimates, not quotes. Breakdown and cheaper node sizes in the [`aks` module README](modules/aks/README.md#cost).
+
+`apply.sh` does not print a fixed table. It reads `vm_size` and `node_count` from your tfvars and fetches the current retail rate for that size and region, so the number you confirm is the number you are actually about to spend. Compute dominates; the fixed overhead — load balancer, public IP, disks — is ~$0.88/day whatever you run.
 
 Three defaults hold that number down, and all three are wrong for production: Free-tier control plane (no SLA), autoscaling off (fixed hourly rate), and no ingress controller (a second load balancer is ~$18/month). ArgoCD and the demo app are ClusterIP-only for the same reason.
 

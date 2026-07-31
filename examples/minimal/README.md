@@ -25,10 +25,10 @@ Three privileged steps happen first, performed by a human with rights on the sub
 
 ## Cost
 
-The defaults bill roughly **$2.88/day (~$86/month)** in `eastus2`. Estimates, not quotes; breakdown in the [`aks` module README](../../modules/aks/README.md#cost). The cluster bills for every hour it exists.
+The defaults bill roughly **$5.49/day (~$165/month)** in `eastus2`. Estimates, not quotes; breakdown in the [`aks` module README](../../modules/aks/README.md#cost). The cluster bills for every hour it exists.
 
 For production, set `sku_tier = "Standard"` on the `aks` module for the control-plane SLA, and enable autoscaling with an explicit `max_node_count` — that maximum is the ceiling on your hourly compute bill.
 
 ## Version pinning
 
-Module sources are pinned to a tag (`?ref=v0.1.0`). Tracking `main` instead would let an upstream change alter a client's infrastructure on the next `terraform init`. Bump the ref deliberately, review the plan, then apply.
+Module sources are pinned to a tag (`?ref=v0.2.0`). Tracking `main` instead would let an upstream change alter a client's infrastructure on the next `terraform init`. Bump the ref deliberately, review the plan, then apply.

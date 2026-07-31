@@ -140,9 +140,10 @@ wards scripts (https://github.com/awall451/wards):
   # 1. Workload resource group + an agent identity scoped to it
   ./azure/rbac/create-agent-identity.sh ${WORKLOAD_RG} ${LOCATION}
 
-  # 2. Region and VM SKU guardrails. Standard_B2s is in the default SKU list;
-  #    if you change vm_size, widen the list to match or the apply fails with
-  #    RequestDisallowedByPolicy.
+  # 2. Region and VM SKU guardrails.
+  #    Note: the allowed-SKU policy does NOT constrain AKS node pools -- those
+  #    scale sets live in a separate, unwarded node resource group. It governs
+  #    standalone VMs and scale sets only.
   ./azure/policy/assign-policies.sh ${WORKLOAD_RG}
 
   # 3. Budget -- PAY-AS-YOU-GO SUBSCRIPTIONS ONLY.

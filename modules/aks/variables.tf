@@ -75,9 +75,9 @@ variable "max_node_count" {
 }
 
 variable "vm_size" {
-  description = "Node VM size. Must be permitted by any allowed-SKUs policy on the target resource group."
+  description = "Node VM size. Defaults to the most widely available small AKS size rather than the cheapest, because B-series is frequently not offered for AKS and fails at create time with a 400. See the module README for cheaper alternatives and how to check availability in your region."
   type        = string
-  default     = "Standard_B2s"
+  default     = "Standard_D2s_v3"
 }
 
 variable "os_disk_size_gb" {

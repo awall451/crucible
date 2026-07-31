@@ -8,7 +8,7 @@ Resources are named `<type>-<client>-<workload>` and tagged `managed-by`, `clien
 
 ```hcl
 module "network" {
-  source = "git::https://github.com/awall451/crucible.git//modules/network?ref=v0.1.0"
+  source = "git::https://github.com/awall451/crucible.git//modules/network?ref=v0.2.0"
 
   client              = "acme"
   workload            = "platform"
@@ -17,7 +17,7 @@ module "network" {
 }
 
 module "aks" {
-  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.1.0"
+  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.2.0"
 
   client              = "acme"
   workload            = "platform"
@@ -29,15 +29,17 @@ module "aks" {
 
 ## Cost
 
-The defaults bill roughly **$2.88/day (~$86/month)** in `eastus2` at pay-as-you-go rates — estimates, not quotes:
+The defaults bill roughly **$5.49/day (~$165/month)** in `eastus2` at pay-as-you-go rates — estimates, not quotes:
 
 | Component | Rate | Per day |
 |---|---|---|
-| 2 × Standard_B2s nodes | ~$0.083/hr | ~$2.00 |
+| 2 × Standard_D2s_v3 nodes | ~$0.192/hr | ~$4.61 |
 | Standard load balancer | ~$0.025/hr | ~$0.60 |
 | Standard public IP | ~$0.005/hr | ~$0.12 |
 | 2 × 32 GiB managed disk | — | ~$0.16 |
 | Control plane (`sku_tier = "Free"`) | $0.00 | $0.00 |
+
+Compute dominates, so `vm_size` and `node_count` are the only two knobs that matter much. The fixed overhead is ~$0.88/day whatever you run.
 
 Three defaults exist to hold that number down, and all three are wrong for production:
 
@@ -62,7 +64,7 @@ A cluster bills for every hour it exists, whether or not anything is running on 
 | `auto_scaling_enabled` | bool | `false` | Enable the cluster autoscaler. |
 | `min_node_count` | number | `null` | Required when autoscaling is on. |
 | `max_node_count` | number | `null` | Ceiling on hourly compute cost when autoscaling is on. |
-| `vm_size` | string | `Standard_B2s` | Must satisfy any allowed-SKUs policy on the resource group. |
+| `vm_size` | string | `Standard_D2s_v3` | Widest availability rather than cheapest. Not constrained by resource-group SKU policy — see below. |
 | `os_disk_size_gb` | number | `32` | 30 is the AKS minimum. |
 | `network_policy` | string | `calico` | `calico` or `azure`. |
 | `pod_cidr` | string | `10.244.0.0/16` | Overlay only; may overlap other networks. |
@@ -85,7 +87,7 @@ A cluster bills for every hour it exists, whether or not anything is running on 
 
 ## Node SKU availability
 
-`vm_size` defaults to `Standard_B2s` because it is the cheapest widely-available burstable size — but **B-series is frequently not offered for AKS**, particularly on free-tier and Microsoft-account subscriptions. The failure is a create-time 400, not a plan error:
+`vm_size` defaults to `Standard_D2s_v3` — chosen for the widest regional availability, not the lowest price. The obvious cheaper pick, `Standard_B2s`, is **frequently not offered for AKS at all**, particularly on free-tier and Microsoft-account subscriptions, and the failure arrives as a create-time 400 rather than a plan error, after policy has already passed:
 
 ```
 The VM size of Standard_B2s is not allowed in your subscription
@@ -99,13 +101,28 @@ az vm list-skus --location <region> --resource-type virtualMachines \
   --query "[?starts_with(name,'Standard_D2')].name" -o tsv
 ```
 
-Cheap AKS-capable alternatives, `eastus2` retail rates:
+Small AKS-capable sizes, `eastus2` retail rates:
 
-| SKU | vCPU / RAM | $/hr | Note |
-|---|---|---|---|
-| `Standard_D2pls_v6` | 2 / 4 | 0.0620 | ARM64 — cheapest; images must be multi-arch |
-| `Standard_D2ls_v6` | 2 / 4 | 0.0893 | x86 |
-| `Standard_D2s_v3` | 2 / 8 | 0.0960 | x86, widest availability |
+| SKU | vCPU | RAM | Arch | $/hr |
+|---|---|---|---|---|
+| `Standard_D2pls_v6` | 2 | 4 GiB | ARM64 | 0.0620 |
+| `Standard_D2als_v6` | 2 | 4 GiB | AMD x64 | 0.0804 |
+| `Standard_D2ls_v6` | 2 | 4 GiB | Intel x64 | 0.0893 |
+| `Standard_D2as_v6` | 2 | 8 GiB | AMD x64 | 0.0908 |
+| `Standard_D2s_v3` | 2 | 8 GiB | Intel x64 | 0.0960 |
+| `Standard_E2s_v3` | 2 | 16 GiB | Intel x64 | 0.1330 |
+| `Standard_D4als_v6` | 4 | 8 GiB | AMD x64 | 0.1610 |
+
+ARM64 is roughly 30% cheaper and every mainstream infra chart now ships multi-arch. It costs you when a vendor image is amd64-only — the failure is a runtime `exec format error`, not a scheduling error — and when building images, since cross-building needs `docker buildx` under emulation. Good for workloads you control end to end; friction on a cluster meant for experimenting with arbitrary software.
+
+A 4 GiB node leaves roughly 2.4–2.7 GiB allocatable after kubelet and system reservations. Enough for ArgoCD and a demo app, not enough to add Prometheus and Grafana later.
+
+Prices move. Check current rates with no credentials required:
+
+```bash
+curl -s "https://prices.azure.com/api/retail/prices?\$filter=serviceName%20eq%20'Virtual%20Machines'%20and%20armRegionName%20eq%20'eastus2'%20and%20armSkuName%20eq%20'Standard_D2as_v6'%20and%20priceType%20eq%20'Consumption'" \
+  | jq -r '[.Items[] | select(.meterName | test("Spot|Low Priority")|not) | .retailPrice] | min'
+```
 
 ## Node SKUs are outside resource-group policy
 
