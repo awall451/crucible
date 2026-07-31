@@ -107,6 +107,7 @@ PLANNED="$(jq -r '
 
 FOUND=0
 UNEVALUATED=()
+SKU_GAP_WARNINGS=()
 
 while IFS=$'\t' read -r address tftype location vmsize; do
   [[ -z "${address}" ]] && continue
@@ -131,14 +132,39 @@ while IFS=$'\t' read -r address tftype location vmsize; do
     FOUND=1
   fi
 
-  if [[ -n "${vmsize}" ]] && ((${#ALLOWED_SKUS[@]})) \
-    && ! contains "${vmsize}" "${ALLOWED_SKUS[@]}"; then
-    printf '%s\t%s\t%s\tVM SKU %s is not in the allowed list (%s)\n' \
-      "${address}" "${aztype}" "$(name_of "${DEF_ALLOWED_VM_SKUS}")" \
-      "${vmsize}" "${ALLOWED_SKUS[*]}"
-    FOUND=1
-  fi
+  # The built-in allowed-SKU policy evaluates Microsoft.Compute/virtualMachines
+  # and virtualMachineScaleSets only. It does NOT evaluate managedClusters, and
+  # an AKS node pool's scale set is created in the AKS-managed node resource
+  # group -- a different resource group, outside a resource-group-scoped
+  # assignment. Checking a cluster's node SKU against this policy would raise a
+  # denial that never happens, and prompt for an exemption nobody needs.
+  case "${aztype}" in
+  Microsoft.Compute/virtualMachines | Microsoft.Compute/virtualMachineScaleSets)
+    if [[ -n "${vmsize}" ]] && ((${#ALLOWED_SKUS[@]})) \
+      && ! contains "${vmsize}" "${ALLOWED_SKUS[@]}"; then
+      printf '%s\t%s\t%s\tVM SKU %s is not in the allowed list (%s)\n' \
+        "${address}" "${aztype}" "$(name_of "${DEF_ALLOWED_VM_SKUS}")" \
+        "${vmsize}" "${ALLOWED_SKUS[*]}"
+      FOUND=1
+    fi
+    ;;
+  Microsoft.ContainerService/managedClusters)
+    if [[ -n "${vmsize}" ]] && ((${#ALLOWED_SKUS[@]})) \
+      && ! contains "${vmsize}" "${ALLOWED_SKUS[@]}"; then
+      SKU_GAP_WARNINGS+=("${address} uses ${vmsize}, outside $(name_of "${DEF_ALLOWED_VM_SKUS}") (${ALLOWED_SKUS[*]}) -- but that policy does not reach AKS node pools, so it will NOT be denied")
+    fi
+    ;;
+  esac
 done <<<"${PLANNED}"
+
+if ((${#SKU_GAP_WARNINGS[@]})); then
+  {
+    echo "preflight: WARNING -- node SKUs are outside policy coverage:"
+    printf '  %s\n' "${SKU_GAP_WARNINGS[@]}"
+    echo "  AKS creates its node scale set in a separate, unwarded resource group."
+    echo "  Nothing constrains node size there. Review the SKU and its cost yourself."
+  } >&2
+fi
 
 if ((${#UNEVALUATED[@]})); then
   {

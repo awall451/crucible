@@ -83,6 +83,36 @@ A cluster bills for every hour it exists, whether or not anything is running on 
 | `tags` | The tag set applied. |
 | `kube_config_raw` | Admin kubeconfig. **Sensitive** — full cluster-admin. |
 
+## Node SKU availability
+
+`vm_size` defaults to `Standard_B2s` because it is the cheapest widely-available burstable size — but **B-series is frequently not offered for AKS**, particularly on free-tier and Microsoft-account subscriptions. The failure is a create-time 400, not a plan error:
+
+```
+The VM size of Standard_B2s is not allowed in your subscription
+in location 'eastus2'. The available VM sizes are '...'
+```
+
+Check before applying:
+
+```bash
+az vm list-skus --location <region> --resource-type virtualMachines \
+  --query "[?starts_with(name,'Standard_D2')].name" -o tsv
+```
+
+Cheap AKS-capable alternatives, `eastus2` retail rates:
+
+| SKU | vCPU / RAM | $/hr | Note |
+|---|---|---|---|
+| `Standard_D2pls_v6` | 2 / 4 | 0.0620 | ARM64 — cheapest; images must be multi-arch |
+| `Standard_D2ls_v6` | 2 / 4 | 0.0893 | x86 |
+| `Standard_D2s_v3` | 2 / 8 | 0.0960 | x86, widest availability |
+
+## Node SKUs are outside resource-group policy
+
+An allowed-VM-SKU policy assigned to the cluster's resource group **does not constrain node size.** The built-in policy evaluates `Microsoft.Compute/virtualMachines` and `virtualMachineScaleSets`, not `managedClusters`, and AKS creates the node scale set in its own managed node resource group — a different group, outside a resource-group-scoped assignment.
+
+Constraining node SKUs requires assigning the policy at subscription or management-group scope. Until then, `vm_size` is governed by review, not enforcement.
+
 ## Notes
 
 `kube_config_raw` is marked sensitive but still lands in state. Treat the state file as a credential store and keep its storage account private; prefer `az aks get-credentials` over writing this output to disk.
