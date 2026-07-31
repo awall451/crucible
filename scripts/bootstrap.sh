@@ -152,6 +152,20 @@ wards scripts (https://github.com/awall451/wards):
   #    the spending limit disappears on upgrade.
   ./azure/budgets/create-budget.sh ${WORKLOAD_RG} <monthly-usd> <alert-email>
 
+EOF
+
+TFVARS="${REPO_ROOT}/stacks/lab-aks/terraform.tfvars"
+if [[ -f "${TFVARS}" ]]; then
+  cat <<EOF
+Then:
+
+  # stacks/lab-aks/terraform.tfvars already exists -- do NOT copy over it.
+  \${EDITOR:-vi} stacks/lab-aks/terraform.tfvars   # review, if you like
+  ./scripts/apply.sh stacks/lab-aks
+
+EOF
+else
+  cat <<EOF
 Then:
 
   cp stacks/lab-aks/terraform.tfvars.example stacks/lab-aks/terraform.tfvars
@@ -159,3 +173,4 @@ Then:
   ./scripts/apply.sh stacks/lab-aks
 
 EOF
+fi
