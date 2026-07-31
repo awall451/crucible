@@ -29,11 +29,14 @@ crucible/
 │   ├── bootstrap/        ArgoCD Helm values
 │   └── apps/             root Application + everything it manages
 └── scripts/
-    ├── bootstrap.sh      one-time: providers + state backend (run as yourself)
-    ├── apply.sh          plan + apply a stack, fetch kubeconfig
-    ├── install-argocd.sh install ArgoCD, hand it the root app
-    ├── cost.sh           what is running and what it has cost so far
-    └── destroy.sh        destroy a stack (run as yourself)
+    ├── bootstrap.sh           one-time: providers + state backend (run as yourself)
+    ├── apply.sh               plan + policy pre-flight + apply, fetch kubeconfig
+    ├── preflight-policy.sh    predict policy denials from a plan
+    ├── grant-exemption.sh     time-boxed elevation past a denial (run as yourself)
+    ├── revoke-exemption.sh    close a gate early, or list what is open
+    ├── install-argocd.sh      install ArgoCD, hand it the root app
+    ├── cost.sh                what is running and what it has cost so far
+    └── destroy.sh             destroy a stack (run as yourself)
 ```
 
 ## Using the modules
@@ -121,6 +124,47 @@ The generated `backend.hcl` is gitignored, so the storage account name stays out
 The root Application tracks a **public** repository, so ArgoCD pulls anonymously and no git credential is stored in the cluster. Point it at a private repo and you need an SSH key or token as a repository secret, readable by anyone with read access to the `argocd` namespace — and on Azure DevOps specifically, an SSH key cannot be scoped to a single repository at all; it carries the registering account's org-wide code access.
 
 `podinfo.yaml` is a demo workload proving the loop end to end. Replace it once there is something real to deploy.
+
+## Policy pre-flight and temporary elevation
+
+Azure Policy denials normally surface as a `403 RequestDisallowedByPolicy` partway through an apply, after some resources exist and some do not, with a policy GUID as the only explanation. `apply.sh` avoids that: after `terraform plan`, it compares the plan against the policy assignments in force and predicts denials **before creating anything**.
+
+When something will be blocked, it says so in English — which resource, which assignment, and why — and offers a time-boxed exemption:
+
+```
+  BLOCKED BY POLICY — this apply will fail as written.
+
+    module.aks.azurerm_kubernetes_cluster.this
+      type        Microsoft.ContainerService/managedClusters
+      blocked by  wards-denied-types
+      because     resource type is on the denied-types list
+```
+
+Granting is deliberately awkward, because a gate people clear reflexively is not a gate:
+
+- `grant-exemption.sh` requires typing the **assignment name**, not `y`.
+- Default is always abort.
+- **No non-interactive path exists.** Not a TTY, or signed in as a service principal, and it refuses and prints the command for a human. There is no `--auto-approve`.
+- More than one assignment blocking → it refuses to batch them, so each decision is made on its own merits.
+- The exemption is revoked in an `EXIT` trap when the apply finishes, success or failure. The expiry is the backstop for a crashed shell, not the mechanism.
+- Every grant and revoke is appended to `~/.wards/audit.log`.
+
+Two properties worth stating plainly, because both are easy to assume wrongly:
+
+**An exemption suspends the entire assignment for that scope,** not only the resource that triggered it. Exempting a denied-types assignment to create a cluster also permits everything else that assignment denies, for the window. Keep windows short.
+
+**Expiry stops future creations. It does not delete anything,** and it does not stop what was created from billing. This grants permission to create; it makes no promise to clean up.
+
+The check understands three built-in policy definitions — allowed locations, allowed VM SKUs, and denied resource types. Anything else is reported as unevaluated rather than assumed safe: **a clean pre-flight is not a guarantee the apply will succeed.**
+
+None of this requires [wards](https://github.com/awall451/wards). It reads whatever Azure Policy is in force, however it got there. If a wards audit log exists it writes there too, and otherwise it is plain Azure.
+
+```bash
+./scripts/preflight-policy.sh  <rg> <plan.json>              # predict denials
+./scripts/grant-exemption.sh   <rg> <assignment> <min> "why" # open a gate
+./scripts/revoke-exemption.sh  <rg> --list                   # what is open
+./scripts/revoke-exemption.sh  <rg> <exemption-name>         # close it early
+```
 
 ## Working on this repo
 

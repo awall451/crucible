@@ -69,6 +69,121 @@ terraform validate
 echo "==> terraform plan"
 terraform plan -input=false -out=tfplan
 
+# --- Policy pre-flight -------------------------------------------------------
+#
+# Predict Azure Policy denials here, rather than discovering them as a 403
+# partway through the apply with half the stack created. If something will be
+# denied, explain it in English and offer a time-boxed exemption.
+#
+# GRANTED_EXEMPTION is revoked on exit by the trap below, whatever happens.
+
+GRANTED_EXEMPTION=""
+POLICY_RG="$(terraform output -raw resource_group_name 2>/dev/null \
+  || grep -oP '^\s*resource_group_name\s*=\s*"\K[^"]+' terraform.tfvars 2>/dev/null \
+  || echo '')"
+
+cleanup_exemption() {
+  if [[ -n "${GRANTED_EXEMPTION}" ]]; then
+    echo
+    echo "==> closing the temporary exemption"
+    "${REPO_ROOT}/scripts/revoke-exemption.sh" "${POLICY_RG}" "${GRANTED_EXEMPTION}" || {
+      echo "WARNING: could not revoke ${GRANTED_EXEMPTION}. It expires on its own," >&2
+      echo "         but close it by hand if you can:" >&2
+      echo "         ./scripts/revoke-exemption.sh ${POLICY_RG} ${GRANTED_EXEMPTION}" >&2
+    }
+    GRANTED_EXEMPTION=""
+  fi
+}
+trap cleanup_exemption EXIT
+
+if [[ -n "${POLICY_RG}" ]] && command -v jq >/dev/null; then
+  terraform show -json tfplan > tfplan.json 2>/dev/null || true
+
+  if [[ -s tfplan.json ]]; then
+    DENIALS="$("${REPO_ROOT}/scripts/preflight-policy.sh" "${POLICY_RG}" tfplan.json || true)"
+    rm -f tfplan.json
+
+    if [[ -n "${DENIALS}" ]]; then
+      echo
+      echo "  ─────────────────────────────────────────────────────────────────"
+      echo "  BLOCKED BY POLICY — this apply will fail as written."
+      echo
+
+      ASSIGNMENTS=""
+      while IFS=$'\t' read -r address aztype assignment reason; do
+        [[ -z "${address}" ]] && continue
+        printf '    %s\n' "${address}"
+        printf '      type        %s\n' "${aztype}"
+        printf '      blocked by  %s\n' "${assignment}"
+        printf '      because     %s\n\n' "${reason}"
+        ASSIGNMENTS+="${assignment}"$'\n'
+      done <<<"${DENIALS}"
+
+      ASSIGNMENTS="$(sort -u <<<"${ASSIGNMENTS}" | grep -v '^$' || true)"
+
+      cat <<'EOF'
+  This is an Azure Policy assignment doing its job, not a bug. Someone decided
+  this resource class should not be created here without a human saying so.
+
+  You can grant a temporary exemption, scoped to this resource group and
+  revoked as soon as this apply finishes. Two things to understand first:
+
+    * An exemption suspends EVERYTHING that assignment denies for the window,
+      not only the resource above.
+    * Resources created during the window keep existing, and keep billing,
+      after it closes. This grants permission to create; it grants no promise
+      to clean up.
+
+EOF
+      echo "  ─────────────────────────────────────────────────────────────────"
+      echo
+
+      if [[ ! -t 0 ]]; then
+        echo "Not an interactive terminal — refusing to self-elevate." >&2
+        echo "Run this from a terminal, or grant the exemption yourself:" >&2
+        while read -r a; do
+          [[ -n "${a}" ]] && echo "  ./scripts/grant-exemption.sh ${POLICY_RG} ${a} 60 \"reason\"" >&2
+        done <<<"${ASSIGNMENTS}"
+        exit 1
+      fi
+
+      ASSIGNMENT_COUNT="$(grep -c . <<<"${ASSIGNMENTS}" || echo 0)"
+      if ((ASSIGNMENT_COUNT != 1)); then
+        echo "More than one assignment is blocking this. Grant them by hand," >&2
+        echo "one at a time, so each decision is made on its own merits:" >&2
+        while read -r a; do
+          [[ -n "${a}" ]] && echo "  ./scripts/grant-exemption.sh ${POLICY_RG} ${a} 60 \"reason\"" >&2
+        done <<<"${ASSIGNMENTS}"
+        exit 1
+      fi
+
+      BLOCKING="${ASSIGNMENTS}"
+      read -r -p "Grant a 60-minute exemption for '${BLOCKING}'? [y/N] " reply
+      if [[ "${reply}" != "y" && "${reply}" != "Y" ]]; then
+        echo "Aborted. Nothing was created and no policy was changed."
+        exit 1
+      fi
+
+      # grant-exemption.sh does its own typed confirmation and refuses to run
+      # as a service principal. Its last line of stdout is the exemption name.
+      GRANT_OUT="$("${REPO_ROOT}/scripts/grant-exemption.sh" \
+        "${POLICY_RG}" "${BLOCKING}" 60 \
+        "temporary elevation for apply of ${STACK}" | tee /dev/tty)" || {
+        echo "Exemption was not granted. Nothing was created." >&2
+        exit 1
+      }
+      GRANTED_EXEMPTION="$(tail -1 <<<"${GRANT_OUT}")"
+
+      echo
+      echo "Waiting 60s for policy propagation..."
+      sleep 60
+    fi
+  else
+    rm -f tfplan.json
+  fi
+fi
+# --- end policy pre-flight ---------------------------------------------------
+
 read -r -p "Apply this plan? [y/N] " reply
 [[ "${reply}" == "y" || "${reply}" == "Y" ]] || { echo "Aborted. Plan left at ${STACK_DIR}/tfplan"; exit 1; }
 
