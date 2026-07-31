@@ -13,12 +13,25 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/common.sh
+source "${REPO_ROOT}/scripts/lib/common.sh"
+
 CHART_VERSION="${CHART_VERSION:-7.7.11}"
 NAMESPACE="${NAMESPACE:-argocd}"
 ROOT_APP="${ROOT_APP:-${REPO_ROOT}/gitops/apps/root-app.yaml}"
 
-echo "==> context: $(kubectl config current-context)"
-read -r -p "Install ArgoCD into this cluster? [y/N] " reply
+require_tools kubectl helm || exit 1
+
+# Proves credentials work and the API server answers, not merely that a
+# kubeconfig entry exists.
+CONTEXT="$(require_cluster)" || exit 1
+
+echo "==> cluster: ${CONTEXT}"
+kubectl get nodes -o custom-columns='NAME:.metadata.name,STATUS:.status.conditions[-1].type,SKU:.metadata.labels.node\.kubernetes\.io/instance-type' 2>/dev/null || true
+echo
+echo "Everything below is installed into the cluster above. If that is the"
+echo "wrong one, switch context first: kubectl config use-context <name>"
+read -r -p "Install ArgoCD here? [y/N] " reply
 [[ "${reply}" == "y" || "${reply}" == "Y" ]] || { echo "Aborted."; exit 1; }
 
 echo "==> helm repo"
@@ -37,9 +50,6 @@ helm upgrade --install argocd argo/argo-cd \
 echo "==> applying app-of-apps root"
 kubectl apply -f "${ROOT_APP}"
 
-PASSWORD="$(kubectl -n "${NAMESPACE}" get secret argocd-initial-admin-secret \
-  -o jsonpath='{.data.password}' 2>/dev/null | base64 -d || echo '<already rotated>')"
-
 cat <<EOF
 
 ArgoCD installed.
@@ -48,10 +58,17 @@ ArgoCD installed.
   open http://localhost:8080
 
   username  admin
-  password  ${PASSWORD}
+  password  kubectl -n ${NAMESPACE} get secret argocd-initial-admin-secret \\
+              -o jsonpath='{.data.password}' | base64 -d; echo
 
-Rotate that password, or delete the argocd-initial-admin-secret once you have
-set your own. It is stored in plaintext in the cluster until you do.
+The password is deliberately NOT printed here. It is cluster-admin for this
+UI, and anything printed to a terminal ends up in scrollback, screenshots and
+pasted logs. Fetch it with the command above when you need it.
+
+Set your own password, then delete the initial secret -- it holds the
+generated one in plaintext until you do:
+
+  kubectl -n ${NAMESPACE} delete secret argocd-initial-admin-secret
 
 The root Application tracks gitops/apps in the repository named by
 ${ROOT_APP##*/}. If it shows as Unknown, confirm that repoURL is reachable

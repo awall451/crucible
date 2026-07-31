@@ -31,6 +31,10 @@ ASSIGNMENT="${2:?usage: $0 <resource-group> <assignment-name> <minutes> \"<reaso
 MINUTES="${3:?usage: $0 <resource-group> <assignment-name> <minutes> \"<reason>\"}"
 REASON="${4:?usage: $0 <resource-group> <assignment-name> <minutes> \"<reason>\"}"
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/common.sh
+source "${REPO_ROOT}/scripts/lib/common.sh"
+
 AUDIT_LOG="${WARDS_AUDIT_LOG:-${HOME}/.wards/audit.log}"
 
 if ! [[ "${MINUTES}" =~ ^[0-9]+$ ]] || ((MINUTES < 1)) || ((MINUTES > 480)); then
@@ -38,16 +42,9 @@ if ! [[ "${MINUTES}" =~ ^[0-9]+$ ]] || ((MINUTES < 1)) || ((MINUTES > 480)); the
   exit 1
 fi
 
-ACCOUNT_TYPE="$(az account show --query user.type -o tsv 2>/dev/null || echo unknown)"
-if [[ "${ACCOUNT_TYPE}" == "servicePrincipal" ]]; then
-  cat <<'EOF' >&2
-Refusing to continue: signed in as a service principal.
-
-Granting a policy exemption is an authorisation decision and belongs to a
-human. Run this yourself, in your own shell, signed in as yourself.
-EOF
-  exit 1
-fi
+require_tools az || exit 1
+require_azure_login || exit 1
+require_human "Granting a policy exemption is an authorisation decision, and" || exit 1
 
 RG_ID="$(az group show --name "${RG}" --query id -o tsv)"
 ASSIGNMENT_ID="${RG_ID}/providers/Microsoft.Authorization/policyAssignments/${ASSIGNMENT}"

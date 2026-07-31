@@ -29,6 +29,7 @@ crucible/
 │   ├── bootstrap/        ArgoCD Helm values
 │   └── apps/             root Application + everything it manages
 └── scripts/
+    ├── lib/common.sh          shared preconditions: tools, login, cluster reachability
     ├── bootstrap.sh           one-time: providers + state backend (run as yourself)
     ├── apply.sh               plan + policy pre-flight + apply, fetch kubeconfig
     ├── preflight-policy.sh    predict policy denials from a plan
@@ -81,9 +82,37 @@ Three defaults hold that number down, and all three are wrong for production: Fr
 
 ## Prerequisites
 
-- Terraform ≥ 1.9 (developed against 1.15)
-- Azure CLI, `kubectl`, `helm`
-- A subscription, and an identity with rights on the target resource group
+| Tool | Why | Install |
+|---|---|---|
+| Terraform ≥ 1.9 | everything (developed against 1.15) | [terraform install](https://developer.hashicorp.com/terraform/install) |
+| Azure CLI | auth, credentials, policy | [az install](https://learn.microsoft.com/cli/azure/install-azure-cli) |
+| `kubectl` | talking to the cluster | `az aks install-cli` |
+| `helm` | installing ArgoCD | [helm install](https://helm.sh/docs/intro/install/) |
+| `jq` | policy pre-flight — **without it the gate cannot run** | your package manager |
+| `curl` | live price lookup | your package manager |
+
+Every script checks these up front and names what is missing rather than failing partway through. You also need a subscription and an identity with rights on the target resource group.
+
+### Signing in
+
+```bash
+az login
+az account show --query '{sub:name, id:id, user:user.name, type:user.type}' -o table
+```
+
+`bootstrap.sh`, `destroy.sh`, and `grant-exemption.sh` refuse to run as a service principal — they create resource groups, destroy infrastructure, and make authorisation decisions, all of which belong to a human.
+
+### Authenticating to the cluster
+
+`apply.sh` fetches cluster credentials for you at the end of a successful run. If you are working against a cluster you did not just create — a rebuild, a different machine, an expired context — fetch them yourself:
+
+```bash
+az aks list --query '[].{name:name, rg:resourceGroup}' -o table
+az aks get-credentials --resource-group <resource-group> --name <cluster-name> --overwrite-existing
+kubectl get nodes
+```
+
+`install-argocd.sh` verifies the API server actually answers before it installs anything. A configured context proves only that a kubeconfig entry exists — not that the credentials still work or the cluster is still there, which is the failure people actually hit.
 
 The AzureRM provider is pinned `~> 4.81`. Version 5.0 is a major release; the pin is intentional and should be bumped deliberately with a reviewed plan, not left to drift.
 

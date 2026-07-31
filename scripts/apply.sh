@@ -13,6 +13,12 @@ set -euo pipefail
 STACK="${1:?usage: $0 <stack-dir>   e.g. $0 stacks/lab-aks}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/common.sh
+source "${REPO_ROOT}/scripts/lib/common.sh"
+
+require_tools terraform az jq curl || exit 1
+require_azure_login || exit 1
+
 STACK_DIR="$(cd "${REPO_ROOT}/${STACK}" 2>/dev/null && pwd)" || {
   echo "No such stack: ${STACK}"
   exit 1
@@ -118,7 +124,14 @@ cleanup_exemption() {
 }
 trap cleanup_exemption EXIT
 
-if [[ -n "${POLICY_RG}" ]] && command -v jq >/dev/null; then
+if [[ -z "${POLICY_RG}" ]]; then
+  # Never fail open in silence. A skipped pre-flight is a missing guardrail,
+  # and the user has to know it is missing.
+  echo
+  echo "  ! Could not determine the resource group, so the policy pre-flight"
+  echo "    was SKIPPED. A denial will surface as a 403 during apply instead."
+  echo
+else
   terraform show -json tfplan > tfplan.json 2>/dev/null || true
 
   if [[ -s tfplan.json ]]; then

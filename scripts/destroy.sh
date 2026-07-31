@@ -23,6 +23,13 @@ set -euo pipefail
 STACK="${1:?usage: $0 <stack-dir>   e.g. $0 stacks/lab-aks}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/common.sh
+source "${REPO_ROOT}/scripts/lib/common.sh"
+
+require_tools terraform az || exit 1
+require_azure_login || exit 1
+require_human "Destroying infrastructure" || exit 1
+
 STACK_DIR="$(cd "${REPO_ROOT}/${STACK}" 2>/dev/null && pwd)" || {
   echo "No such stack: ${STACK}"
   exit 1

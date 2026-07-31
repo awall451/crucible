@@ -44,7 +44,13 @@ if (( ${#STATE_SA} > 24 )); then
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/common.sh
+source "${REPO_ROOT}/scripts/lib/common.sh"
+
 BACKEND_FILE="${REPO_ROOT}/stacks/lab-aks/backend.hcl"
+
+require_tools az terraform || exit 1
+require_azure_login || exit 1
 
 SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
 ACCOUNT_NAME="$(az account show --query user.name -o tsv)"
