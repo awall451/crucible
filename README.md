@@ -10,26 +10,31 @@ Companion to [wards](https://github.com/awall451/wards), which scopes the identi
 
 | | |
 |---|---|
-| `modules/` | Reusable building blocks. No `provider`, no `backend`, no organization-specific defaults. Consumed by pinned tag. |
+| `modules/` | Reusable building blocks — network, AKS, VM. No `provider`, no `backend`, no organization-specific defaults. Consumed by pinned tag. |
 | `examples/minimal/` | Smallest working configuration. Start here for a new engagement. |
-| `stacks/lab-aks/` | The author's own disposable lab. Public as a worked example, explicitly *not* a reference architecture. |
+| `stacks/` | Worked stacks, public as examples, explicitly *not* reference architectures. |
+| `cloud-init/` | First-boot provisioning for VM stacks. |
 | `gitops/` | ArgoCD app-of-apps: install once, reconcile from Git thereafter. |
 | `scripts/` | Human-run wrappers with cost estimates and typed confirmations. |
 
 ```
 crucible/
 ├── modules/
-│   ├── network/          VNet + node subnet
-│   └── aks/              AKS cluster, overlay networking, workload identity
+│   ├── network/          VNet + subnet
+│   ├── aks/              AKS cluster, overlay networking, workload identity
+│   └── vm/               Linux VM, NSG, optional public IP, cloud-init
 ├── examples/
 │   └── minimal/          copy into the client's own repo
 ├── stacks/
-│   └── lab-aks/          disposable lab, teardown date tagged on every resource
+│   ├── lab-aks/          disposable lab, teardown date tagged on every resource
+│   └── lab-vm/           single VM, free-tier sized
+├── cloud-init/           first-boot provisioning, referenced by VM stacks
 ├── gitops/
 │   ├── bootstrap/        ArgoCD Helm values
 │   └── apps/             root Application + everything it manages
 └── scripts/
     ├── lib/common.sh          shared preconditions: tools, login, cluster reachability
+    ├── new-stack.sh           scaffold a new stack, interactively
     ├── bootstrap.sh           one-time: providers + state backend (run as yourself)
     ├── apply.sh               plan + policy pre-flight + apply, fetch kubeconfig
     ├── preflight-policy.sh    predict policy denials from a plan
@@ -46,7 +51,7 @@ Modules are consumed by source URL pinned to a tag. Terraform fetches them at `i
 
 ```hcl
 module "aks" {
-  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.2.0"
+  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.3.0"
 
   client              = "acme"
   workload            = "platform"
@@ -61,6 +66,23 @@ module "aks" {
 `client` is required and has no default on every module. A default would let a misconfigured stack silently tag one organization's resources with another's name — a failed plan is the better outcome.
 
 Client infrastructure belongs in the client's own tenant and the client's own repository, consuming these modules by tag. It should not live in this repo.
+
+## Adding another kind of infrastructure
+
+Nothing in the tooling is Kubernetes-specific. A stack is a directory with its own state; `apply.sh`, `destroy.sh`, the policy pre-flight, the exemption gate and the live pricing all work on any stack. Adding a new kind means adding a module and a stack directory — not a new entrypoint.
+
+```bash
+./scripts/new-stack.sh vm timelog      # prompts once, writes stacks/<client>-timelog/
+./scripts/apply.sh stacks/<client>-timelog
+```
+
+### Prompts belong at scaffold time, not apply time
+
+`new-stack.sh` asks questions. `apply.sh` never does — it reads files.
+
+That split is deliberate. Infrastructure defined by answers typed at apply time has its definition nowhere: you cannot diff it, review it, hand it to a colleague, or explain in three months why the machine is that size with that cloud-init. Terraform's whole value is that the file *is* the record. An interactive wrapper around `apply` trades that away for a few seconds of typing.
+
+So the questions happen once, and their output is a set of committed `.tf` files. `terraform.tfvars` stays gitignored — it names a subscription and your own source address — but the stack definition is yours to commit and review.
 
 ## Why directories, not branches
 

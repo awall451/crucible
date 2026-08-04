@@ -31,4 +31,4 @@ For production, set `sku_tier = "Standard"` on the `aks` module for the control-
 
 ## Version pinning
 
-Module sources are pinned to a tag (`?ref=v0.2.0`). Tracking `main` instead would let an upstream change alter a client's infrastructure on the next `terraform init`. Bump the ref deliberately, review the plan, then apply.
+Module sources are pinned to a tag (`?ref=v0.3.0`). Tracking `main` instead would let an upstream change alter a client's infrastructure on the next `terraform init`. Bump the ref deliberately, review the plan, then apply.

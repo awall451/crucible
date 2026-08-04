@@ -26,7 +26,7 @@ provider "azurerm" {
 }
 
 module "network" {
-  source = "git::https://github.com/awall451/crucible.git//modules/network?ref=v0.2.0"
+  source = "git::https://github.com/awall451/crucible.git//modules/network?ref=v0.3.0"
 
   client              = var.client
   workload            = var.workload
@@ -35,7 +35,7 @@ module "network" {
 }
 
 module "aks" {
-  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.2.0"
+  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.3.0"
 
   client              = var.client
   workload            = var.workload

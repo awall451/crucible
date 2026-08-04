@@ -1,0 +1,30 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is gitignored because
+# it names a specific subscription and your own source address.
+
+subscription_id     = "00000000-0000-0000-0000-000000000000"
+client              = "acme"
+workload            = "vm"
+resource_group_name = "rg-acme-vm"
+location            = "eastus2"
+
+# Standard_B1s is covered by the 12-month free tier: 750 hours/month, one VM.
+vm_size = "Standard_B1s"
+
+# Free-tier disk is a 64 GiB Premium P6. Uncomment both to land on it:
+# os_disk_type    = "Premium_LRS"
+# os_disk_size_gb = 64
+
+# Password auth is disabled. This key is the only way in.
+ssh_public_key_path = "~/.ssh/id_ed25519.pub"
+
+# REQUIRED, and 0.0.0.0/0 is rejected. Find your address: curl -s ifconfig.me
+allowed_ssh_cidrs = ["203.0.113.4/32"]
+
+# ~$3.65/month, NOT covered by the free tier. false makes a truly $0 machine
+# if you can reach it privately.
+assign_public_ip = true
+
+# Runs once on first boot. Changing the file's CONTENTS replaces the machine.
+cloud_init_path = "../../cloud-init/docker-host.yaml"
+
+teardown_deadline = "2026-12-31"

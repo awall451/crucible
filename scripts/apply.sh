@@ -43,8 +43,12 @@ fi
 # Read the configured size and count rather than printing a fixed table, which
 # goes stale the moment someone changes vm_size and then quietly misleads.
 CFG_VM_SIZE="$(grep -oP '^\s*vm_size\s*=\s*"\K[^"]+' terraform.tfvars 2>/dev/null || echo '')"
-CFG_NODES="$(grep -oP '^\s*node_count\s*=\s*\K[0-9]+' terraform.tfvars 2>/dev/null || echo '')"
 CFG_REGION="$(grep -oP '^\s*location\s*=\s*"\K[^"]+' terraform.tfvars 2>/dev/null || echo 'eastus2')"
+# A single-VM stack has no node_count; treat its absence as one machine rather
+# than as "cannot estimate".
+CFG_NODES="$(grep -oP '^\s*node_count\s*=\s*\K[0-9]+' terraform.tfvars 2>/dev/null || echo '1')"
+[[ -n "${CFG_NODES}" ]] || CFG_NODES=1
+CFG_PUBLIC_IP="$(grep -oP '^\s*assign_public_ip\s*=\s*\K(true|false)' terraform.tfvars 2>/dev/null || echo '')"
 
 echo
 echo "Cost"
@@ -55,16 +59,30 @@ if [[ -n "${CFG_VM_SIZE}" && -n "${CFG_NODES}" ]]; then
     "https://prices.azure.com/api/retail/prices?\$filter=serviceName%20eq%20'Virtual%20Machines'%20and%20armRegionName%20eq%20'${CFG_REGION}'%20and%20armSkuName%20eq%20'${CFG_VM_SIZE}'%20and%20priceType%20eq%20'Consumption'" \
     2>/dev/null | jq -r '[.Items[] | select(.meterName | test("Spot|Low Priority")|not) | .retailPrice] | min // empty' 2>/dev/null || echo '')"
 
-  printf '  nodes                 %s x %s\n' "${CFG_NODES}" "${CFG_VM_SIZE}"
+  printf '  compute               %s x %s\n' "${CFG_NODES}" "${CFG_VM_SIZE}"
   if [[ -n "${RATE}" ]]; then
-    awk -v r="${RATE}" -v n="${CFG_NODES}" 'BEGIN{
-      c=r*n; printf "  compute               $%.4f/hr    $%.2f/day\n", c, c*24;
-      printf "  load balancer, IP, disks           ~$0.88/day\n";
-      printf "  control plane (Free tier)            $0.00\n";
+    # A cluster carries a load balancer; a single VM does not. Charge the
+    # overhead that actually applies rather than a fixed number.
+    if [[ -n "${CFG_PUBLIC_IP}" ]]; then
+      OVERHEAD=$([[ "${CFG_PUBLIC_IP}" == "true" ]] && echo 0.20 || echo 0.08)
+      OVERHEAD_LABEL="public IP + disk"
+    else
+      OVERHEAD=0.88
+      OVERHEAD_LABEL="load balancer, IP, disks"
+    fi
+
+    awk -v r="${RATE}" -v n="${CFG_NODES}" -v o="${OVERHEAD}" -v ol="${OVERHEAD_LABEL}" 'BEGIN{
+      c=r*n;
+      printf "  compute               $%.4f/hr    $%.2f/day\n", c, c*24;
+      printf "  %-34s~$%.2f/day\n", ol, o;
       printf "                                   -------------\n";
-      printf "  total                              ~$%.2f/day   ~$%.0f/month\n", c*24+0.88, (c*24+0.88)*30;
+      printf "  total                              ~$%.2f/day   ~$%.0f/month\n", c*24+o, (c*24+o)*30;
     }'
     echo "  (live retail rate for ${CFG_REGION}; estimate, not a quote)"
+    if [[ "${CFG_VM_SIZE}" == "Standard_B1s" ]]; then
+      echo "  note: Standard_B1s is free-tier eligible (750 hrs/mo for 12 months,"
+      echo "        ONE machine). The public IP is not covered either way."
+    fi
   else
     echo "  could not fetch a live rate -- check the module README for figures"
     echo "  fixed overhead (load balancer, IP, disks) is ~\$0.88/day regardless"
