@@ -1,0 +1,283 @@
+# pipelines/lab-vm.yml — provision stacks/lab-vm with Terraform
+#
+# VALIDATE → PLAN (+ policy pre-flight) → APPLY (manual approval)
+#
+# All tooling runs via docker images — the agent needs docker and jq only.
+# Terraform authenticates with workload identity federation: the service
+# connection mints a short-lived OIDC token per run, so no client secret is
+# stored anywhere.
+#
+# ── Setup, once ──────────────────────────────────────────────────────────────
+#
+# 1. Service connection (Project settings → Service connections):
+#      Azure Resource Manager → Workload Identity federation (automatic)
+#      Scope it to the RESOURCE GROUP, not the subscription.
+#      Name it, then set the serviceConnection variable below.
+#
+# 2. Grant that connection's identity, on the state storage account:
+#      Storage Blob Data Contributor
+#    Terraform authenticates to the backend with Entra ID, not storage keys.
+#
+# 3. Environment (Pipelines → Environments): create `infrastructure`
+#    and add yourself as a required approver. That approval is the only thing
+#    standing between a merge and billable resources.
+#
+# 4. Variable group `crucible-lab-vm` (Pipelines → Library) containing the
+#    TF_VAR_* and TF_STATE_* values listed under `variables` below.
+#    terraform.tfvars and backend.hcl are gitignored, so everything the stack
+#    needs is supplied here rather than read from the repo.
+#
+# ── What this pipeline deliberately will not do ──────────────────────────────
+#
+# It cannot grant itself a policy exemption. If the pre-flight predicts a
+# denial, the run FAILS and prints the command for a human. Automation that
+# can widen the policy blocking it is not a guardrail.
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - modules/vm/**
+      - modules/network/**
+      - stacks/lab-vm/**
+      - cloud-init/**
+      - pipelines/lab-vm.yml
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - modules/vm/**
+      - modules/network/**
+      - stacks/lab-vm/**
+      - cloud-init/**
+      - pipelines/lab-vm.yml
+
+# Self-hosted homelab agent, matching the website pipeline. Switch to a
+# Microsoft-hosted pool once the parallelism grant lands.
+pool:
+  name: Default
+
+variables:
+  - group: crucible-lab-vm
+  - name: serviceConnection
+    value: sc-sigilworks-lab
+  - name: stackDir
+    value: stacks/lab-vm
+  - name: terraformImage
+    value: hashicorp/terraform:1.15
+  - name: environmentName
+    value: infrastructure
+
+stages:
+  # ───────────────────────────────────────────────────────────────────────────
+  - stage: Validate
+    displayName: VALIDATE — fmt + syntax
+    jobs:
+      - job: validate
+        displayName: Format and validate
+        steps:
+          - script: |
+              set -euo pipefail
+              docker run --rm -v "$(Build.SourcesDirectory)":/work -w /work \
+                $(terraformImage) fmt -check -recursive -diff
+            displayName: terraform fmt -check
+
+          # -backend=false: syntax only, no credentials, no state touched.
+          - script: |
+              set -euo pipefail
+              docker run --rm -v "$(Build.SourcesDirectory)":/work -w /work/$(stackDir) \
+                --entrypoint sh $(terraformImage) -c \
+                "terraform init -backend=false -input=false >/dev/null && terraform validate"
+            displayName: terraform validate
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - stage: Plan
+    displayName: PLAN — policy pre-flight + plan
+    dependsOn: Validate
+    jobs:
+      - job: plan
+        displayName: Plan and check policy
+        steps:
+          - task: AzureCLI@2
+            displayName: terraform plan
+            inputs:
+              azureSubscription: $(serviceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              # Exposes servicePrincipalId / idToken / tenantId for OIDC.
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                mkdir -p "$(Build.ArtifactStagingDirectory)/plan"
+
+                docker run --rm \
+                  -v "$(Build.SourcesDirectory)":/work \
+                  -v "$(Build.ArtifactStagingDirectory)/plan":/out \
+                  -w /work/$(stackDir) \
+                  -e ARM_USE_OIDC=true \
+                  -e ARM_CLIENT_ID="$servicePrincipalId" \
+                  -e ARM_OIDC_TOKEN="$idToken" \
+                  -e ARM_TENANT_ID="$tenantId" \
+                  -e ARM_SUBSCRIPTION_ID="$(TF_VAR_subscription_id)" \
+                  -e TF_VAR_subscription_id="$(TF_VAR_subscription_id)" \
+                  -e TF_VAR_client="$(TF_VAR_client)" \
+                  -e TF_VAR_workload="$(TF_VAR_workload)" \
+                  -e TF_VAR_resource_group_name="$(TF_VAR_resource_group_name)" \
+                  -e TF_VAR_location="$(TF_VAR_location)" \
+                  -e TF_VAR_vm_size="$(TF_VAR_vm_size)" \
+                  -e TF_VAR_ssh_public_key="$(TF_VAR_ssh_public_key)" \
+                  -e TF_VAR_allowed_ssh_cidrs="$(TF_VAR_allowed_ssh_cidrs)" \
+                  -e TF_VAR_assign_public_ip="$(TF_VAR_assign_public_ip)" \
+                  -e TF_VAR_teardown_deadline="$(TF_VAR_teardown_deadline)" \
+                  --entrypoint sh $(terraformImage) -c '
+                    set -e
+                    terraform init -input=false \
+                      -backend-config="resource_group_name=$(TF_STATE_RG)" \
+                      -backend-config="storage_account_name=$(TF_STATE_SA)" \
+                      -backend-config="container_name=$(TF_STATE_CONTAINER)" \
+                      -backend-config="key=$(TF_STATE_KEY)" \
+                      -backend-config="use_azuread_auth=true"
+                    terraform plan -input=false -lock-timeout=5m -out=/out/tfplan
+                    terraform show -no-color /out/tfplan > /out/tfplan.txt
+                    terraform show -json    /out/tfplan > /out/tfplan.json
+                  '
+
+          - script: |
+              set -uo pipefail
+              echo "Predicting Azure Policy denials before anything is created."
+              set +e
+              DENIALS="$(./scripts/preflight-policy.sh "$(TF_VAR_resource_group_name)" \
+                "$(Build.ArtifactStagingDirectory)/plan/tfplan.json")"
+              RC=$?
+              set -e
+
+              if [ "$RC" -eq 2 ]; then
+                echo "##vso[task.logissue type=warning]Policy pre-flight could not evaluate. A denial may still occur during apply."
+                exit 0
+              fi
+
+              if [ -n "$DENIALS" ]; then
+                echo "$DENIALS" | while IFS="$(printf '\t')" read -r addr type assignment reason; do
+                  echo "##vso[task.logissue type=error]${addr} (${type}) blocked by ${assignment}: ${reason}"
+                done
+                cat <<'MSG'
+
+              This run is blocked by Azure Policy and will not proceed.
+
+              Granting an exemption is an authorisation decision and belongs to a
+              human, so this pipeline cannot do it. From a workstation:
+
+                ./scripts/grant-exemption.sh <resource-group> <assignment> 60 "reason"
+
+              Then re-run. Automation able to widen the policy that blocks it is
+              not a guardrail.
+              MSG
+                exit 1
+              fi
+
+              echo "No predicted policy denials."
+            displayName: "Gate: policy pre-flight"
+
+          - script: |
+              set -euo pipefail
+              {
+                echo "## Terraform plan — \`$(stackDir)\`"
+                echo
+                echo "Approve the APPLY stage to create exactly this plan."
+                echo
+                echo '```'
+                tail -c 60000 "$(Build.ArtifactStagingDirectory)/plan/tfplan.txt"
+                echo '```'
+              } > "$(Build.ArtifactStagingDirectory)/plan-summary.md"
+              echo "##vso[task.uploadsummary]$(Build.ArtifactStagingDirectory)/plan-summary.md"
+            displayName: "Plan → run summary"
+
+          # The binary plan is the artifact APPLY consumes, so what gets applied
+          # is exactly what was reviewed. It is refused if state has moved on.
+          - publish: $(Build.ArtifactStagingDirectory)/plan
+            artifact: tfplan
+            displayName: Publish plan artifact
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - stage: Apply
+    displayName: APPLY — create resources (manual approval)
+    dependsOn: Plan
+    # Never auto-apply from a pull request.
+    condition: >-
+      and(succeeded(),
+          eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+          ne(variables['Build.Reason'], 'PullRequest'))
+    jobs:
+      - deployment: apply
+        displayName: Apply the reviewed plan
+        environment: $(environmentName)
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: current
+                  artifact: tfplan
+
+                - task: AzureCLI@2
+                  displayName: terraform apply
+                  inputs:
+                    azureSubscription: $(serviceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      docker run --rm \
+                        -v "$(Build.SourcesDirectory)":/work \
+                        -v "$(Pipeline.Workspace)/tfplan":/plan \
+                        -w /work/$(stackDir) \
+                        -e ARM_USE_OIDC=true \
+                        -e ARM_CLIENT_ID="$servicePrincipalId" \
+                        -e ARM_OIDC_TOKEN="$idToken" \
+                        -e ARM_TENANT_ID="$tenantId" \
+                        -e ARM_SUBSCRIPTION_ID="$(TF_VAR_subscription_id)" \
+                        --entrypoint sh $(terraformImage) -c '
+                          set -e
+                          terraform init -input=false \
+                            -backend-config="resource_group_name=$(TF_STATE_RG)" \
+                            -backend-config="storage_account_name=$(TF_STATE_SA)" \
+                            -backend-config="container_name=$(TF_STATE_CONTAINER)" \
+                            -backend-config="key=$(TF_STATE_KEY)" \
+                            -backend-config="use_azuread_auth=true"
+                          terraform apply -input=false -lock-timeout=5m /plan/tfplan
+                          terraform output -json > /plan/outputs.json
+                        '
+
+                - script: |
+                    set -euo pipefail
+                    OUT="$(Pipeline.Workspace)/tfplan/outputs.json"
+                    VM=$(jq -r '.vm_name.value // "unknown"' "$OUT")
+                    PUB=$(jq -r '.public_ip.value // "none"' "$OUT")
+                    SSH=$(jq -r '.ssh_command.value // "n/a"' "$OUT")
+                    DEADLINE=$(jq -r '.teardown_deadline.value // "unset"' "$OUT")
+                    {
+                      echo "## 🖥️ VM provisioned"
+                      echo
+                      echo "| | |"
+                      echo "|---|---|"
+                      echo "| machine | \`${VM}\` |"
+                      echo "| public IP | \`${PUB}\` |"
+                      echo "| ssh | \`${SSH}\` |"
+                      echo "| teardown deadline | **${DEADLINE}** |"
+                      echo
+                      echo "cloud-init runs on first boot. Watch it finish:"
+                      echo
+                      echo '```'
+                      echo "${SSH} 'cloud-init status --wait'"
+                      echo '```'
+                      echo
+                      echo "This machine bills for every hour it exists."
+                    } > "$(Build.ArtifactStagingDirectory)/applied.md"
+                    echo "##vso[task.uploadsummary]$(Build.ArtifactStagingDirectory)/applied.md"
+                  displayName: "Outputs → run summary"

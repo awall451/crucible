@@ -29,6 +29,8 @@ crucible/
 │   ├── lab-aks/          disposable lab, teardown date tagged on every resource
 │   └── lab-vm/           single VM, free-tier sized
 ├── cloud-init/           first-boot provisioning, referenced by VM stacks
+├── pipelines/
+│   └── lab-vm.yml        ADO: validate → plan → approval → apply
 ├── gitops/
 │   ├── bootstrap/        ArgoCD Helm values
 │   └── apps/             root Application + everything it manages
@@ -83,6 +85,22 @@ Nothing in the tooling is Kubernetes-specific. A stack is a directory with its o
 That split is deliberate. Infrastructure defined by answers typed at apply time has its definition nowhere: you cannot diff it, review it, hand it to a colleague, or explain in three months why the machine is that size with that cloud-init. Terraform's whole value is that the file *is* the record. An interactive wrapper around `apply` trades that away for a few seconds of typing.
 
 So the questions happen once, and their output is a set of committed `.tf` files. `terraform.tfvars` stays gitignored — it names a subscription and your own source address — but the stack definition is yours to commit and review.
+
+## Pipelines
+
+`pipelines/lab-vm.yml` provisions the VM stack from Azure DevOps instead of a workstation: **VALIDATE → PLAN → APPLY**, with the apply behind a manual approval on an ADO Environment. Setup steps are in the file's header.
+
+Four properties worth naming, because they are the reason to use CI here at all rather than a convenient way to run the same commands:
+
+**Apply consumes the reviewed plan.** `PLAN` publishes the binary `tfplan` as an artifact and `APPLY` applies *that file*, not a fresh plan. If state moved between the two, Terraform refuses rather than applying something nobody looked at.
+
+**No secrets at rest.** The service connection uses workload identity federation, so each run mints a short-lived OIDC token. There is no client secret in a variable group, in the repo, or on the agent. The Terraform backend authenticates the same way (`use_azuread_auth=true`) rather than with storage account keys.
+
+**The pipeline cannot elevate itself.** If the policy pre-flight predicts a denial, the run fails and prints the command for a human to run. Automation permitted to widen the policy that blocks it is not a guardrail — the whole point of the gate is that a person decides.
+
+**Configuration comes from a variable group, not the repo.** `terraform.tfvars` and `backend.hcl` are gitignored, so CI supplies `TF_VAR_*` and `TF_STATE_*` from `crucible-lab-vm` in Library. The stack accepts `ssh_public_key` as material precisely because a build agent has no `~/.ssh`; public key material is not a secret.
+
+Pull requests run VALIDATE and PLAN only. `APPLY` is fenced to `main` and skipped for PR builds.
 
 ## Why directories, not branches
 

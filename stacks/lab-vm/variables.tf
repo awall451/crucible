@@ -32,9 +32,23 @@ variable "vm_size" {
 }
 
 variable "ssh_public_key_path" {
-  description = "Path to your SSH public key. Password authentication is disabled, so this is the only way in."
+  description = "Path to your SSH public key. Convenient from a workstation. Ignored when ssh_public_key is set."
   type        = string
   default     = "~/.ssh/id_ed25519.pub"
+
+  # Cross-variable validation, Terraform 1.9+. Without this the failure is an
+  # opaque "Error in function call" pointing at a coalesce, which tells the
+  # reader nothing about what to do.
+  validation {
+    condition     = var.ssh_public_key != null || can(file(pathexpand(var.ssh_public_key_path)))
+    error_message = "No SSH public key available. Set ssh_public_key with the key material (CI does this via TF_VAR_ssh_public_key), or point ssh_public_key_path at a readable .pub file -- '${var.ssh_public_key_path}' could not be read. Password authentication is disabled, so a key is the only way in."
+  }
+}
+
+variable "ssh_public_key" {
+  description = "SSH public key material, taking precedence over ssh_public_key_path. A build agent has no ~/.ssh, so CI supplies the key this way (TF_VAR_ssh_public_key). Public key material is not a secret."
+  type        = string
+  default     = null
 }
 
 variable "allowed_ssh_cidrs" {

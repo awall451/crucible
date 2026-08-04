@@ -11,6 +11,13 @@ locals {
   extra_tags = {
     "teardown-deadline" = var.teardown_deadline
   }
+
+  # Key material wins over a path: a build agent has no home directory to read
+  # from, so CI passes TF_VAR_ssh_public_key directly.
+  ssh_public_key = coalesce(
+    var.ssh_public_key,
+    try(file(pathexpand(var.ssh_public_key_path)), null),
+  )
 }
 
 data "azurerm_resource_group" "this" {
@@ -37,7 +44,7 @@ module "vm" {
   subnet_id           = module.network.node_subnet_id
 
   vm_size           = var.vm_size
-  ssh_public_key    = file(pathexpand(var.ssh_public_key_path))
+  ssh_public_key    = local.ssh_public_key
   allowed_ssh_cidrs = var.allowed_ssh_cidrs
   assign_public_ip  = var.assign_public_ip
   cloud_init        = var.cloud_init_path == null ? null : file("${path.module}/${var.cloud_init_path}")
