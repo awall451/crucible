@@ -8,7 +8,7 @@ Resources are named `<type>-<client>-<workload>` and tagged `managed-by`, `clien
 
 ```hcl
 module "network" {
-  source = "git::https://github.com/awall451/crucible.git//modules/network?ref=v0.3.0"
+  source = "git::https://github.com/awall451/crucible.git//modules/network?ref=v0.4.0"
 
   client              = "acme"
   workload            = "platform"
@@ -17,7 +17,7 @@ module "network" {
 }
 
 module "aks" {
-  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.3.0"
+  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.4.0"
 
   client              = "acme"
   workload            = "platform"

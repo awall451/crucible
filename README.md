@@ -10,7 +10,7 @@ Companion to [wards](https://github.com/awall451/wards), which scopes the identi
 
 | | |
 |---|---|
-| `modules/` | Reusable building blocks — network, AKS, VM. No `provider`, no `backend`, no organization-specific defaults. Consumed by pinned tag. |
+| `modules/` | Reusable building blocks — network, AKS, VM, monitoring, Key Vault. No `provider`, no `backend`, no organization-specific defaults. Consumed by pinned tag. |
 | `examples/minimal/` | Smallest working configuration. Start here for a new engagement. |
 | `stacks/` | Worked stacks, public as examples, explicitly *not* reference architectures. |
 | `cloud-init/` | First-boot provisioning for VM stacks. |
@@ -22,7 +22,9 @@ crucible/
 ├── modules/
 │   ├── network/          VNet + subnet
 │   ├── aks/              AKS cluster, overlay networking, workload identity
-│   └── vm/               Linux VM, NSG, optional public IP, cloud-init
+│   ├── vm/               Linux VM, NSG, optional public IP, cloud-init
+│   ├── monitoring/       Log Analytics (capped), action group, metric alerts
+│   └── keyvault/         RBAC vault + federated workload identity
 ├── examples/
 │   └── minimal/          copy into the client's own repo
 ├── stacks/
@@ -53,7 +55,7 @@ Modules are consumed by source URL pinned to a tag. Terraform fetches them at `i
 
 ```hcl
 module "aks" {
-  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.3.0"
+  source = "git::https://github.com/awall451/crucible.git//modules/aks?ref=v0.4.0"
 
   client              = "acme"
   workload            = "platform"
