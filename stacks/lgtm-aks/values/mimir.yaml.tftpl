@@ -1,0 +1,78 @@
+image: grafana/mimir:latest
+storage:
+  size: 10Gi
+resources:
+  requests: { cpu: 200m, memory: 512Mi }
+  limits: { memory: 2Gi }
+config: |
+  multitenancy_enabled: false
+  server:
+    http_listen_port: 8080
+    grpc_listen_port: 9095
+    log_level: info
+  common:
+    storage:
+      backend: azure
+      azure:
+        account_name: ${account_name}
+        account_key: ${account_key}
+        endpoint_suffix: blob.core.windows.net
+  blocks_storage:
+    storage_prefix: blocks
+    azure:
+      container_name: mimir-blocks
+    bucket_store:
+      sync_dir: /data/tsdb-sync
+    tsdb:
+      dir: /data/tsdb
+  ruler_storage:
+    azure:
+      container_name: mimir-ruler
+  alertmanager_storage:
+    azure:
+      container_name: mimir-alertmanager
+  compactor:
+    data_dir: /data/compactor
+    sharding_ring:
+      kvstore:
+        store: memberlist
+  distributor:
+    ring:
+      kvstore:
+        store: memberlist
+  ingester:
+    ring:
+      kvstore:
+        store: memberlist
+      replication_factor: 1
+  store_gateway:
+    sharding_ring:
+      replication_factor: 1
+      kvstore:
+        store: memberlist
+  ruler:
+    rule_path: /data/rules
+    alertmanager_url: http://localhost:8080/alertmanager
+    ring:
+      kvstore:
+        store: memberlist
+  alertmanager:
+    data_dir: /data/alertmanager
+    external_url: http://localhost:8080/alertmanager
+    sharding_ring:
+      replication_factor: 1
+      kvstore:
+        store: memberlist
+  memberlist:
+    bind_port: 7946
+    join_members: []
+  limits:
+    max_global_series_per_user: 0
+    ingestion_rate: 100000
+    ingestion_burst_size: 200000
+    compactor_blocks_retention_period: ${retention_hours}h
+    max_label_names_per_series: 60
+  activity_tracker:
+    filepath: /data/metrics-activity.log
+  usage_stats:
+    enabled: false

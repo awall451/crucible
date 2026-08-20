@@ -1,0 +1,29 @@
+# grafana/tempo — single binary, Azure Blob backend.
+tempo:
+  retention: ${retention_hours}h
+  storage:
+    trace:
+      backend: azure
+      azure:
+        container_name: tempo
+        storage_account_name: ${account_name}
+        storage_account_key: ${account_key}
+      wal:
+        path: /var/tempo/wal
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+  metricsGenerator:
+    enabled: true
+    remoteWriteUrl: http://mimir.lgtm.svc:8080/api/v1/push
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 1Gi }
+
+persistence:
+  enabled: true
+  size: 5Gi

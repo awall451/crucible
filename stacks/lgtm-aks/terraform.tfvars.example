@@ -1,0 +1,21 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is gitignored.
+subscription_id     = "00000000-0000-0000-0000-000000000000"
+client              = "acme"
+workload            = "lgtm"
+resource_group_name = "rg-acme-lgtm"
+location            = "eastus2"
+node_count          = 2
+vm_size             = "Standard_D2as_v6"
+teardown_deadline   = "2026-01-01"
+grafana_service_type = "ClusterIP"
+
+# Optional: also ship to Grafana Cloud. Token from Grafana Cloud → Access Policies.
+# grafana_cloud = {
+#   prometheus_url  = "https://prometheus-prod-XX-prod-us-east-0.grafana.net/api/prom/push"
+#   prometheus_user = "123456"
+#   loki_url        = "https://logs-prod-XXX.grafana.net/loki/api/v1/push"
+#   loki_user       = "654321"
+#   tempo_url       = "https://tempo-prod-XX-prod-us-east-0.grafana.net:443"
+#   tempo_user      = "111111"
+#   token           = "glc_..."
+# }

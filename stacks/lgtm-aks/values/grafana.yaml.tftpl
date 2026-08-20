@@ -1,0 +1,218 @@
+# grafana/grafana — provisioned datasources (Loki, Mimir, Tempo, Azure Monitor),
+# a handful of community dashboards, two starter alert rules, webhook contact
+# point reserved for the future RCA agent.
+adminUser: admin
+adminPassword: ${admin_password}
+
+service:
+  type: ${service_type}
+  port: 80
+
+persistence:
+  enabled: true
+  size: 2Gi
+
+resources:
+  requests: { cpu: 100m, memory: 256Mi }
+  limits: { memory: 768Mi }
+
+env:
+  GF_AZURE_MANAGED_IDENTITY_ENABLED: "true"
+  GF_FEATURE_TOGGLES_ENABLE: "traceqlEditor,correlations"
+  GF_USERS_DEFAULT_THEME: "dark"
+
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Mimir
+        uid: mimir
+        type: prometheus
+        access: proxy
+        url: http://mimir.lgtm.svc:8080/prometheus
+        isDefault: true
+        jsonData:
+          prometheusType: Mimir
+          httpMethod: POST
+          exemplarTraceIdDestinations:
+            - name: trace_id
+              datasourceUid: tempo
+      - name: Loki
+        uid: loki
+        type: loki
+        access: proxy
+        url: http://loki-gateway.lgtm.svc
+        jsonData:
+          derivedFields:
+            - name: TraceID
+              matcherRegex: '(?:trace_id|traceID|traceId)[=:"\s]+([0-9a-f]{16,32})'
+              url: '$${__value.raw}'
+              datasourceUid: tempo
+      - name: Tempo
+        uid: tempo
+        type: tempo
+        access: proxy
+        url: http://tempo.lgtm.svc:3200
+        jsonData:
+          tracesToLogsV2:
+            datasourceUid: loki
+            spanStartTimeShift: "-5m"
+            spanEndTimeShift: "5m"
+            filterByTraceID: true
+          tracesToMetrics:
+            datasourceUid: mimir
+          serviceMap:
+            datasourceUid: mimir
+          nodeGraph:
+            enabled: true
+      - name: Azure Monitor
+        uid: azmon
+        type: grafana-azure-monitor-datasource
+        access: proxy
+        jsonData:
+          azureAuthType: msi
+          cloudName: azuremonitor
+          subscriptionId: ${subscription_id}
+
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+      - name: community
+        orgId: 1
+        folder: Community
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards/community
+
+dashboards:
+  community:
+    k8s-views-global:
+      gnetId: 15757
+      revision: 43
+      datasource: Mimir
+    k8s-views-namespaces:
+      gnetId: 15758
+      revision: 42
+      datasource: Mimir
+    k8s-views-pods:
+      gnetId: 15760
+      revision: 36
+      datasource: Mimir
+    node-exporter-full:
+      gnetId: 1860
+      revision: 41
+      datasource: Mimir
+    blackbox:
+      gnetId: 7587
+      revision: 3
+      datasource: Mimir
+    loki-logs:
+      gnetId: 13639
+      revision: 2
+      datasource: Loki
+
+alerting:
+  contactpoints.yaml:
+    apiVersion: 1
+    contactPoints:
+      - orgId: 1
+        name: rca-agent-webhook
+        receivers:
+          - uid: rca-webhook
+            type: webhook
+            settings:
+              url: http://rca-agent.monitoring.svc:8080/alerts   # placeholder; the RCA agent lands here later
+            disableResolveMessage: false
+  policies.yaml:
+    apiVersion: 1
+    policies:
+      - orgId: 1
+        receiver: rca-agent-webhook
+        group_by: ["alertname", "cluster", "namespace"]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 4h
+  rules.yaml:
+    apiVersion: 1
+    groups:
+      - orgId: 1
+        name: lgtm-lab
+        folder: LGTM
+        interval: 1m
+        rules:
+          - uid: pod-crashlooping
+            title: Pod crash looping
+            condition: C
+            for: 5m
+            labels: { severity: warning, cluster: ${cluster_name} }
+            annotations:
+              summary: '{{ "{{ $labels.namespace }}/{{ $labels.pod }} is crash looping" }}'
+            data:
+              - refId: A
+                relativeTimeRange: { from: 600, to: 0 }
+                datasourceUid: mimir
+                model:
+                  refId: A
+                  expr: 'sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total[10m]))'
+                  instant: true
+              - refId: C
+                datasourceUid: __expr__
+                model:
+                  refId: C
+                  type: threshold
+                  expression: A
+                  conditions:
+                    - evaluator: { type: gt, params: [3] }
+          - uid: synthetic-probe-down
+            title: Synthetic probe failing
+            condition: C
+            for: 3m
+            labels: { severity: critical, cluster: ${cluster_name} }
+            annotations:
+              summary: '{{ "{{ $labels.instance }} probe failing (HTTP/TLS)" }}'
+            data:
+              - refId: A
+                relativeTimeRange: { from: 300, to: 0 }
+                datasourceUid: mimir
+                model:
+                  refId: A
+                  expr: 'min by (instance) (probe_success{job="blackbox"})'
+                  instant: true
+              - refId: C
+                datasourceUid: __expr__
+                model:
+                  refId: C
+                  type: threshold
+                  expression: A
+                  conditions:
+                    - evaluator: { type: lt, params: [1] }
+          - uid: tls-cert-expiring
+            title: TLS certificate expiring within 14 days
+            condition: C
+            for: 1h
+            labels: { severity: warning, cluster: ${cluster_name} }
+            annotations:
+              summary: '{{ "{{ $labels.instance }} certificate expires soon" }}'
+            data:
+              - refId: A
+                relativeTimeRange: { from: 300, to: 0 }
+                datasourceUid: mimir
+                model:
+                  refId: A
+                  expr: 'min by (instance) ((probe_ssl_earliest_cert_expiry{job="blackbox"} - time()) / 86400)'
+                  instant: true
+              - refId: C
+                datasourceUid: __expr__
+                model:
+                  refId: C
+                  type: threshold
+                  expression: A
+                  conditions:
+                    - evaluator: { type: lt, params: [14] }
+
+sidecar:
+  dashboards:
+    enabled: false

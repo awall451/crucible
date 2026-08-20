@@ -1,0 +1,132 @@
+# grafana/k8s-monitoring (Alloy collectors). Destinations: in-cluster LGTM,
+# plus Grafana Cloud when enabled — same telemetry, two homes.
+cluster:
+  name: ${cluster_name}
+
+destinations:
+  - name: mimir
+    type: prometheus
+    url: http://mimir.${ns_lgtm}.svc:8080/api/v1/push
+  - name: loki
+    type: loki
+    url: http://loki-gateway.${ns_lgtm}.svc/loki/api/v1/push
+  - name: tempo
+    type: otlp
+    url: http://tempo.${ns_lgtm}.svc:4317
+    protocol: grpc
+    metrics: { enabled: false }
+    logs: { enabled: false }
+    traces: { enabled: true }
+%{ if cloud ~}
+  - name: grafana-cloud-metrics
+    type: prometheus
+    url: ${gc.prometheus_url}
+    auth:
+      type: basic
+      username: "${gc.prometheus_user}"
+      password: ${gc.token}
+  - name: grafana-cloud-logs
+    type: loki
+    url: ${gc.loki_url}
+    auth:
+      type: basic
+      username: "${gc.loki_user}"
+      password: ${gc.token}
+  - name: grafana-cloud-traces
+    type: otlp
+    url: ${gc.tempo_url}
+    protocol: grpc
+    auth:
+      type: basic
+      username: "${gc.tempo_user}"
+      password: ${gc.token}
+    metrics: { enabled: false }
+    logs: { enabled: false }
+    traces: { enabled: true }
+%{ endif ~}
+
+clusterMetrics:
+  enabled: true
+  opencost:
+    enabled: false
+  kepler:
+    enabled: false
+  kube-state-metrics:
+    deploy: true
+    podAnnotations:
+      kubernetes.azure.com/set-kube-service-host-fqdn: "true"
+  node-exporter:
+    deploy: true
+    podAnnotations:
+      kubernetes.azure.com/set-kube-service-host-fqdn: "true"
+
+clusterEvents:
+  enabled: true
+
+podLogs:
+  enabled: true
+
+applicationObservability:
+  enabled: true
+  receivers:
+    otlp:
+      grpc:
+        enabled: true
+        port: 4317
+      http:
+        enabled: true
+        port: 4318
+
+annotationAutodiscovery:
+  enabled: true
+
+prometheusOperatorObjects:
+  enabled: false
+
+alloy-metrics:
+  enabled: true
+  controller:
+    podAnnotations:
+      kubernetes.azure.com/set-kube-service-host-fqdn: "true"   # AKS: reach the API server by FQDN
+  extraConfig: |
+    // Synthetic HTTP probes via blackbox-exporter — uptime/TLS/latency for
+    // things that have no telemetry of their own (Static Web Apps Free tier).
+    prometheus.scrape "blackbox_http" {
+      targets = [
+%{ for t in synthetic_targets ~}
+        { "__address__" = "blackbox-prometheus-blackbox-exporter.monitoring.svc:9115", "__param_target" = "${t}", "instance" = "${t}", "job" = "blackbox" },
+%{ endfor ~}
+      ]
+      metrics_path    = "/probe"
+      params          = { "module" = ["http_2xx"] }
+      scrape_interval = "60s"
+      forward_to      = [prometheus.remote_write.mimir.receiver%{ if cloud ~}, prometheus.remote_write.grafana_cloud_metrics.receiver%{ endif ~}]
+    }
+
+alloy-singleton:
+  enabled: true
+  controller:
+    podAnnotations:
+      kubernetes.azure.com/set-kube-service-host-fqdn: "true"   # AKS: reach the API server by FQDN
+
+alloy-logs:
+  enabled: true
+  controller:
+    podAnnotations:
+      kubernetes.azure.com/set-kube-service-host-fqdn: "true"   # AKS: reach the API server by FQDN
+
+alloy-receiver:
+  enabled: true
+  controller:
+    podAnnotations:
+      kubernetes.azure.com/set-kube-service-host-fqdn: "true"   # AKS: reach the API server by FQDN
+  alloy:
+    extraPorts:
+      - name: otlp-grpc
+        port: 4317
+        targetPort: 4317
+        protocol: TCP
+      - name: otlp-http
+        port: 4318
+        targetPort: 4318
+        protocol: TCP

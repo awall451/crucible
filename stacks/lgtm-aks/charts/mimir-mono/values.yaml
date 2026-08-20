@@ -1,0 +1,7 @@
+image: grafana/mimir:latest
+replicas: 1
+storage:
+  size: 10Gi
+  storageClassName: ""
+resources: {}
+config: ""   # full mimir.yaml; supplied by the caller
